@@ -19,10 +19,23 @@ function parseApiKeys(raw) {
 
 function loadConfig(env = process.env) {
   const mode = ['observe', 'draft', 'auto'].includes(env.TG_MODE) ? env.TG_MODE : 'observe';
+  const adapter = env.TG_ADAPTER === 'teleproto' ? 'teleproto' : 'mock'; // default mock demi aman
+  const apiId = parseInt(env.TG_API_ID, 10);
+  const telegram = {
+    apiId: Number.isFinite(apiId) && apiId > 0 ? apiId : null,
+    apiHash: env.TG_API_HASH || null,
+    sessionKey: env.TG_SESSION_KEY || null,
+  };
+  telegram.configured = Boolean(telegram.apiId && telegram.apiHash && telegram.sessionKey);
   return {
     host: env.TG_HOST || '127.0.0.1',
     port: intEnv(env, 'TG_PORT', 3100),
     mode,
+    adapter,
+    telegram,
+    dataDir: env.TG_DATA_DIR || './data',
+    loginQrTimeoutMs: intEnv(env, 'TG_LOGIN_QR_TIMEOUT_MS', 120000),
+    mockLoginDelayMs: intEnv(env, 'TG_MOCK_LOGIN_DELAY_MS', 1500),
     apiKeyHashes: parseApiKeys(env.TG_API_KEYS),
     sendCapPerHour: intEnv(env, 'TG_SEND_CAP_PER_HOUR', 20),
     sendCapPerDay: intEnv(env, 'TG_SEND_CAP_PER_DAY', 100),

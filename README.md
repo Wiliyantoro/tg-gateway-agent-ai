@@ -9,15 +9,20 @@ whatsapp-gateway-agent-ai. Desain lengkap: `docs/DESAIN.md`.
 > Judul aplikasi sengaja tidak memakai kata "Telegram" sesuai API Terms of
 > Service Telegram. Aplikasi ini memakai Telegram API.
 
-## Status: PR 1 (scaffold + core + API dummy)
+## Status: PR 2 (login QR + session terenkripsi)
 
-**Belum login Telegram asli.** Adapter yang aktif adalah mock in-memory
-dengan data contoh dummy. Login QR + enkripsi session dikerjakan PR 2,
-webhook dispatcher + auto-reply PR 3, docs integrasi + client PR 4.
-Store masih in-memory (interface adapter jelas); sql.js ditunda ke PR
-berikutnya agar PR 1 sederhana dan teruji.
+Adapter teleproto asli sudah ada: login QR, session StringSession
+terenkripsi AES-256-GCM, state machine sesi, instance lock, dan CLI login
+lokal untuk 2FA. **Namun login ke akun asli belum teruji live** — semua
+test PR 2 memakai fake client/mock tanpa jaringan dan tanpa kredensial
+asli. Uji live pertama dilakukan pemilik dengan api_id/api_hash sendiri.
+Webhook dispatcher + auto-reply PR 3, docs integrasi + client PR 4.
+Store chat masih in-memory; sql.js ditunda.
 
-Sudah ada di PR 1:
+Default `TG_ADAPTER=mock` (dummy) demi aman. Aktifkan akun asli hanya
+dengan `TG_ADAPTER=teleproto` plus konfigurasi lengkap di bawah.
+
+Sudah ada sejak PR 1:
 - REST API localhost + API key berscope (read/send/admin), key hanya
   disimpan sebagai hash SHA-256 di memori.
 - Policy engine: mode observe/draft/auto, allowlist, topik sensitif
@@ -40,6 +45,39 @@ TG_API_KEYS="key-acak-panjang-milikmu:read+send+admin" npm start
 
 Konfigurasi lewat env, lihat `.env.example`. Jangan commit `.env`.
 
+## Login akun asli (teleproto)
+
+1. Buat `api_id`/`api_hash` sendiri: buka https://my.telegram.org, login
+   dengan nomor Telegram-mu, masuk **API development tools**, isi form
+   aplikasi (judul tidak boleh mengandung kata "Telegram" kecuali diawali
+   "Unofficial"). Satu nomor hanya bisa punya satu `api_id`.
+   **`api_hash` adalah rahasia dan tidak bisa di-revoke** — simpan hanya
+   di env file mode 600 di mesin gateway, jangan di repo/chat.
+2. Generate kunci enkripsi session (tepat 32 byte):
+   `openssl rand -base64 32` lalu isi `TG_SESSION_KEY`.
+3. Isi env: `TG_ADAPTER=teleproto`, `TG_API_ID`, `TG_API_HASH`,
+   `TG_SESSION_KEY`, `TG_DATA_DIR=./data`, lalu `npm start`.
+   Bila konfigurasi belum lengkap server tetap naik dengan state
+   `needs_config` (health tetap ok) dan tidak mencoba login sendiri.
+4. Login QR lewat API (scope admin): `POST /session/login/qr` membalas
+   `qr_data_url` + `expires_at`; scan dari aplikasi Telegram di HP
+   (Settings > Devices > Link Desktop Device). Pantau
+   `GET /session/login/status` sampai `connected`.
+5. Bila akun memakai password 2FA, state menjadi `needs_2fa`. Password
+   **tidak pernah** lewat API/chat: matikan gateway lalu jalankan CLI
+   lokal `npm run login:qr` di mesin gateway, scan QR, ketik password
+   2FA di prompt tersembunyi.
+6. Session tersimpan terenkripsi di `data/session.enc` (mode 600,
+   direktori 0700). Session setara password akun: jangan dibagikan,
+   jangan di-commit. Startup berikutnya connect memakai session itu;
+   bila tidak valid state `needs_login` dan berhenti, tidak auto
+   re-login dan tidak mengirim kode login sendiri.
+7. **Satu instance saja.** Lock file `data/gateway.lock` mencegah dua
+   proses memakai session yang sama (memicu `AUTH_KEY_DUPLICATED`, sesi
+   mati). Jangan jalankan session yang sama di Armbian dan Altare.
+8. Logout: `POST /session/logout` dengan `{ "confirm": true }` —
+   disconnect, logout dari sisi Telegram, dan hapus `session.enc`.
+
 ## API ringkas
 
 Semua endpoint kecuali `/health` butuh header `X-API-Key`.
@@ -48,8 +86,11 @@ Chat ID format `user:<id>` | `chat:<id>` | `channel:<id>`.
 | Method | Endpoint | Scope | Keterangan |
 |---|---|---|---|
 | GET | `/health` | - | status layanan |
-| GET | `/session/status` | read | status sesi (dummy di PR 1) |
-| POST | `/session/login/qr` | admin | 501, login asli PR 2 |
+| GET | `/session/status` | read | state sesi + `me` (id/username/nama, tanpa nomor telepon) |
+| POST | `/session/login/qr` | admin | mulai login QR, balas `{state, qr_data_url, expires_at}` |
+| GET | `/session/login/status` | read | state login (needs_config/needs_login/qr_pending/needs_2fa/connected/error) |
+| POST | `/session/login/cancel` | admin | batalkan login QR |
+| POST | `/session/logout` | admin | wajib `{confirm:true}`, hapus session terenkripsi |
 | POST | `/session/pause` / `/session/resume` | admin | kill switch queue |
 | GET | `/chats?limit=` | read | daftar chat |
 | GET | `/chats/:id/history?limit=` | read | riwayat, limit cap 100 |
@@ -69,8 +110,10 @@ Error berbentuk `{ "error": { "code": "...", "message": "..." } }`.
 - Aksi sensitif wajib konfirmasi pemilik; rahasia tidak pernah lewat chat.
 - Patuhi aturan Telegram: `api_id` sendiri, tanpa spam/flooding, tanpa
   ghost mode, data Telegram tidak untuk training AI.
-- Session hasil login (PR 2) setara password akun: terenkripsi, mode 600,
-  satu instance saja.
+- Session hasil login setara password akun: terenkripsi AES-256-GCM,
+  file mode 600, satu instance saja (instance lock).
+- Password 2FA hanya lewat CLI lokal `scripts/login-qr.js`, tidak pernah
+  lewat API/chat.
 
 ## Test
 
@@ -78,7 +121,8 @@ Error berbentuk `{ "error": { "code": "...", "message": "..." } }`.
 npm test   # node:test, unit + integrasi HTTP dummy
 ```
 
-Test PR 1 seluruhnya dummy/mock, bukan bukti terhubung ke Telegram asli.
+Test seluruhnya dummy/fake client, bukan bukti terhubung ke Telegram asli.
+Login live pertama tetap harus diverifikasi pemilik dengan akunnya sendiri.
 
 ## Lisensi
 

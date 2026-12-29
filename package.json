@@ -1,1 +1,21 @@
-{"dependencies":{"express":"^4.19.2","helmet":"^7.1.0","teleproto":"^1.237.0"},"description":"Gateway MTProto userbot ringan untuk agen AI menangani akun Telegram pemilik sendiri (PR 1: scaffold + core + API dummy)","engines":{"node":">=18"},"license":"MIT","main":"src/index.js","name":"tg-gateway-agent-ai","scripts":{"start":"node src/index.js","test":"node --test"},"version":"0.1.0"}
+{
+  "dependencies": {
+    "express": "^4.19.2",
+    "helmet": "^7.1.0",
+    "qrcode": "^1.5.4",
+    "teleproto": "^1.237.0"
+  },
+  "description": "Gateway MTProto userbot ringan untuk agen AI menangani akun Telegram pemilik sendiri (PR 2: login QR + session terenkripsi)",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "main": "src/index.js",
+  "name": "tg-gateway-agent-ai",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "login:qr": "node scripts/login-qr.js"
+  },
+  "version": "0.2.0"
+}
