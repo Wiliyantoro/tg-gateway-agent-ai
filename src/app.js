@@ -4,12 +4,33 @@ const helmet = require('helmet');
 const { sha256 } = require('./config');
 const { Policy } = require('./core/policy');
 const { SendQueue } = require('./core/send-queue');
+const QRCode = require('qrcode');
 const { MockAdapter } = require('./adapters/mock');
+const { TeleprotoAdapter } = require('./adapters/teleproto');
+const { SessionStore } = require('./core/session-store');
 
 const CHAT_ID_RE = /^(user|chat|channel):\d+$/;
+const VERSION = '0.2.0';
+
+function buildAdapter(config, deps = {}) {
+  if (deps.adapter) return deps.adapter;
+  if (config.adapter === 'teleproto') {
+    let sessionStore = deps.sessionStore || null;
+    if (!sessionStore && config.telegram.sessionKey) {
+      try { sessionStore = new SessionStore({ dataDir: config.dataDir, key: config.telegram.sessionKey }); }
+      catch { sessionStore = null; } // kunci invalid -> status needs_config/error, server tetap naik
+    }
+    return new TeleprotoAdapter({
+      config, sessionStore,
+      clientFactory: deps.clientFactory || null,
+      onMessage: deps.onMessage || null,
+    });
+  }
+  return new MockAdapter({ loginDelayMs: config.mockLoginDelayMs });
+}
 
 function createApp(config, deps = {}) {
-  const adapter = deps.adapter || new MockAdapter();
+  const adapter = buildAdapter(config, deps);
   const policy = deps.policy || new Policy({
     mode: config.mode, allowlist: config.allowlist,
     capPerHour: config.sendCapPerHour, capPerDay: config.sendCapPerDay,
@@ -57,13 +78,37 @@ function createApp(config, deps = {}) {
   }
 
   app.get('/health', async (req, res) => {
-    res.json({ ok: true, service: 'tg-gateway-agent-ai', version: '0.1.0', mode: policy.mode, queue: queue.state, dummy: true });
+    const s = await adapter.status();
+    res.json({
+      ok: true, service: 'tg-gateway-agent-ai', version: VERSION,
+      mode: policy.mode, queue: queue.state,
+      adapter: s.adapter, state: s.state, dummy: s.dummy,
+    });
   });
   app.get('/session/status', auth('read'), async (req, res) => {
     res.json({ ...(await adapter.status()), queue: queue.state, mode: policy.mode });
   });
-  app.post('/session/login/qr', auth('admin'), (req, res) =>
-    fail(res, 501, 'not_implemented', 'login QR asli dikerjakan di PR 2'));
+  app.post('/session/login/qr', auth('admin'), async (req, res) => {
+    try {
+      const r = await adapter.loginQr({ timeoutMs: config.loginQrTimeoutMs });
+      const qr_data_url = r.qr_url ? await QRCode.toDataURL(r.qr_url) : null;
+      res.json({ state: r.state, qr_data_url, expires_at: r.expires_at });
+    } catch (e) {
+      const status = e.code === 'needs_config' ? 409 : 503;
+      return fail(res, status, e.code || 'login_failed', e.message);
+    }
+  });
+  app.get('/session/login/status', auth('read'), async (req, res) => {
+    res.json(adapter.loginStatus ? adapter.loginStatus() : await adapter.status());
+  });
+  app.post('/session/login/cancel', auth('admin'), async (req, res) => {
+    res.json(await adapter.cancelLogin());
+  });
+  app.post('/session/logout', auth('admin'), async (req, res) => {
+    if (!req.body || req.body.confirm !== true)
+      return fail(res, 400, 'confirm_required', 'logout wajib {confirm:true}');
+    res.json({ ok: true, ...(await adapter.logout()) });
+  });
   app.post('/session/pause', auth('admin'), (req, res) => { queue.pause(); res.json({ ok: true, queue: queue.state }); });
   app.post('/session/resume', auth('admin'), (req, res) => { queue.resume(); res.json({ ok: true, queue: queue.state }); });
 
@@ -114,4 +159,4 @@ function createApp(config, deps = {}) {
   app.locals = { adapter, policy, queue };
   return app;
 }
-module.exports = { createApp, CHAT_ID_RE };
+module.exports = { createApp, buildAdapter, CHAT_ID_RE, VERSION };

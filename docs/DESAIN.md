@@ -1,5 +1,9 @@
 # Desain tg-gateway-agent-ai (draft diskusi, 29 Dec 2026)
 
+Status: PR 1 merged. PR 2 (login QR + enkripsi session + instance lock +
+CLI 2FA) selesai dibangun dan teruji dummy/fake client; login live ke
+akun asli BELUM teruji, menunggu api_id/api_hash pemilik.
+
 Gateway MTProto userbot ringan untuk AI agent (Hermes/Jarvis, Muse) menangani
 akun Telegram pemilik sendiri: baca dan balas pesan tanpa Bot API, tanpa
 aplikasi resmi/Telegram Web. Pola meniru whatsapp-gateway-agent-ai.

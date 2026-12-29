@@ -1,8 +1,14 @@
 'use strict';
-// Adapter dummy in-memory untuk PR 1. Semua data contoh, BUKAN data asli.
+// Adapter dummy in-memory. Semua data contoh, BUKAN data asli.
+// State machine login ditiru supaya alur HTTP PR 2 teruji tanpa jaringan:
+// needs_login -> qr_pending -> connected (setelah loginDelayMs).
 class MockAdapter {
-  constructor() {
-    this.state = 'connected_dummy';
+  constructor({ loginDelayMs = 1500 } = {}) {
+    this.state = 'needs_login';
+    this.loginDelayMs = loginDelayMs;
+    this.me = null;
+    this._loginTimer = null;
+    this.qr = null;
     this.nextId = 1000;
     this.chats = [
       { id: 'user:111', type: 'user', title: 'Kontak Dummy A', is_contact: true, has_interacted: true, unread: 1 },
@@ -22,7 +28,40 @@ class MockAdapter {
     ];
     this.sent = [];
   }
-  async status() { return { state: this.state, adapter: 'mock', dummy: true }; }
+  async status() {
+    return { state: this.state, adapter: 'mock', dummy: true, me: this.state === 'connected' ? this.me : null };
+  }
+  loginStatus() {
+    return { state: this.state, qr_expires_at: this.qr ? this.qr.expiresAt : null, dummy: true };
+  }
+  async startup() { return this.status(); }
+  async loginQr() {
+    if (this.state === 'connected') return { state: 'connected', qr_url: null, expires_at: null };
+    this.state = 'qr_pending';
+    this.qr = { url: 'tg://login?token=dummy-token-bukan-asli', expiresAt: Date.now() + 120000 };
+    clearTimeout(this._loginTimer);
+    this._loginTimer = setTimeout(() => {
+      this.state = 'connected';
+      this.me = { id: '999', username: 'dummy_owner', name: 'Pemilik Dummy' };
+      this.qr = null;
+    }, this.loginDelayMs);
+    if (this._loginTimer.unref) this._loginTimer.unref();
+    return { state: this.state, qr_url: this.qr.url, expires_at: this.qr.expiresAt };
+  }
+  async cancelLogin() {
+    clearTimeout(this._loginTimer);
+    if (this.state === 'qr_pending') this.state = 'needs_login';
+    this.qr = null;
+    return this.loginStatus();
+  }
+  async logout() {
+    clearTimeout(this._loginTimer);
+    this.state = 'needs_login';
+    this.me = null;
+    this.qr = null;
+    return this.status();
+  }
+  async disconnect() { clearTimeout(this._loginTimer); }
   async listChats(limit = 50) { return this.chats.slice(0, limit); }
   async getChat(chatId) { return this.chats.find(c => c.id === chatId) || null; }
   async history(chatId, limit = 50) { return (this.histories[chatId] || []).slice(-limit); }

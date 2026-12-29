@@ -2,5 +2,5 @@ node_modules/
 .env
 data/
 *.session
-session*
+*.enc
 *.log
