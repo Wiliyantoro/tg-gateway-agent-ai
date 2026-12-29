@@ -4,3 +4,6 @@ data/
 *.session
 *.enc
 *.log
+qr.png
+data/agent-keys.json
+__pycache__/

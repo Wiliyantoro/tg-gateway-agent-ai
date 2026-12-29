@@ -9,20 +9,23 @@ whatsapp-gateway-agent-ai. Desain lengkap: `docs/DESAIN.md`.
 > Judul aplikasi sengaja tidak memakai kata "Telegram" sesuai API Terms of
 > Service Telegram. Aplikasi ini memakai Telegram API.
 
-## Status: PR 3 (webhook + policy auto-reply)
+## Status: PR 4 (docs runbook/integrasi + client)
 
-Login QR teleproto + session terenkripsi (PR 2), kini ditambah webhook
-dispatcher bertanda tangan HMAC dengan retry/dedupe/anti-SSRF, policy
-runtime observe/draft/auto yang bisa diubah lewat API dan persist,
-draft balasan dengan approve/reject pemilik, human takeover, cooldown
-+ cap auto-reply per chat, dan owner command dari Saved Messages.
+Login QR teleproto + session terenkripsi (PR 2), webhook dispatcher
+HMAC + policy observe/draft/auto + draft approval + owner command
+(PR 3), kini ditambah helper agent-connect satu perintah, runbook
+pemasangan Armbian untuk agent, client integrasi PHP/Python/Node tanpa
+dependensi, dan contoh penerima webhook (PR 4).
 **Login ke akun asli tetap belum teruji live** — semua test memakai
 fake client/mock tanpa jaringan dan tanpa kredensial asli. Uji live
 pertama dilakukan pemilik dengan api_id/api_hash sendiri.
-Docs integrasi + client PR 4. Store chat masih in-memory; sql.js ditunda.
+Store chat masih in-memory; sql.js ditunda.
 
-Aturan resmi: `docs/KEAMANAN-PROMPT-INJECTION.md` dan
-`docs/ATURAN-ANTI-SPAM.md`.
+Panduan: `docs/AGENT-RUNBOOK.md` (agent memasang di Armbian),
+`docs/INTEGRASI-APP.md` (aplikasi memakai gateway + client
+`clients/php|python|node`), aturan resmi
+`docs/KEAMANAN-PROMPT-INJECTION.md` dan `docs/ATURAN-ANTI-SPAM.md`,
+contoh penerima webhook `examples/webhook-receiver.js`.
 
 Default `TG_ADAPTER=mock` (dummy) demi aman. Aktifkan akun asli hanya
 dengan `TG_ADAPTER=teleproto` plus konfigurasi lengkap di bawah.
@@ -83,6 +86,20 @@ Konfigurasi lewat env, lihat `.env.example`. Jangan commit `.env`.
    mati). Jangan jalankan session yang sama di Armbian dan Altare.
 8. Logout: `POST /session/logout` dengan `{ "confirm": true }` —
    disconnect, logout dari sisi Telegram, dan hapus `session.enc`.
+
+## Helper agent-connect
+
+Agent menyambungkan gateway dalam satu perintah (pemilik tinggal scan):
+
+```bash
+TG_ADMIN_KEY=<key scope admin> npm run agent:connect -- --qr qr.png --timeout 180
+# QR_SAVED=/path/qr.png lalu STATUS=connected
+```
+
+Key juga bisa dari `data/agent-keys.json` mode 600
+(`{"admin_key":"..."}`); gateway tidak punya endpoint bootstrap key,
+key dibuat lewat `TG_API_KEYS`. Helper tidak pernah mencetak key/secret.
+Detail pemasangan systemd di Armbian: `docs/AGENT-RUNBOOK.md`.
 
 ## API ringkas
 
