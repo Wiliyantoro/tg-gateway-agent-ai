@@ -9,7 +9,7 @@ const ADMIN = 'dummy-admin-key', READER = 'dummy-read-key';
 test.before(async () => {
   const config = loadConfig({
     TG_MODE: 'auto', TG_ALLOWLIST: 'user:111',
-    TG_SEND_DELAY_MIN_MS: '0', TG_SEND_DELAY_MAX_MS: '0', TG_MOCK_LOGIN_DELAY_MS: '50',
+    TG_SEND_DELAY_MIN_MS: '0', TG_SEND_DELAY_MAX_MS: '0', TG_MOCK_LOGIN_DELAY_MS: '250',
     TG_API_KEYS: `${ADMIN}:read+send+admin,${READER}:read`,
   });
   server = createApp(config).listen(0, '127.0.0.1');
@@ -70,7 +70,7 @@ test('login QR dummy: qr_pending lalu connected, status tanpa nomor telepon', as
   assert.equal(body.state, 'qr_pending');
   assert.ok(body.qr_data_url.startsWith('data:image/png;base64,'));
   assert.ok(body.expires_at > Date.now());
-  await new Promise(res => setTimeout(res, 120));
+  await new Promise(res => setTimeout(res, 400));
   const ls = await (await req('/session/login/status', { key: READER })).json();
   assert.equal(ls.state, 'connected');
   const s = await (await req('/session/status', { key: READER })).json();

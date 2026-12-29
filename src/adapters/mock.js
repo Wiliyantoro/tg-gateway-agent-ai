@@ -3,7 +3,8 @@
 // State machine login ditiru supaya alur HTTP PR 2 teruji tanpa jaringan:
 // needs_login -> qr_pending -> connected (setelah loginDelayMs).
 class MockAdapter {
-  constructor({ loginDelayMs = 1500 } = {}) {
+  constructor({ loginDelayMs = 1500, onMessage = null } = {}) {
+    this.onMessage = onMessage;
     this.state = 'needs_login';
     this.loginDelayMs = loginDelayMs;
     this.me = null;
@@ -14,6 +15,7 @@ class MockAdapter {
       { id: 'user:111', type: 'user', title: 'Kontak Dummy A', is_contact: true, has_interacted: true, unread: 1 },
       { id: 'user:222', type: 'user', title: 'Orang Asing Dummy', is_contact: false, has_interacted: false, unread: 0 },
       { id: 'chat:333', type: 'chat', title: 'Grup Dummy', is_contact: false, has_interacted: true, unread: 2 },
+      { id: 'user:999', type: 'user', title: 'Pesan Tersimpan Dummy', is_contact: true, has_interacted: true, unread: 0 },
     ];
     this.histories = {
       'user:111': Array.from({ length: 150 }, (_, i) => ({
@@ -73,6 +75,18 @@ class MockAdapter {
     const msg = { id: this.nextId++, chat_id: chatId, text, reply_to: replyTo || null, outgoing: true, date: Math.floor(Date.now() / 1000), dummy: true };
     this.sent.push(msg);
     (this.histories[chatId] = this.histories[chatId] || []).push(msg);
+    return msg;
+  }
+  // Suntik pesan masuk dummy (hanya mock, untuk uji alur webhook/policy).
+  async simulateMessage({ chat_id, sender_id, text, outgoing = false, missed = false } = {}) {
+    const msg = {
+      id: this.nextId++, chat_id, sender_id: sender_id != null ? String(sender_id) : null,
+      text: String(text || ''), outgoing: Boolean(outgoing),
+      date: Math.floor(Date.now() / 1000), dummy: true,
+      ...(missed ? { missed: true } : {}),
+    };
+    (this.histories[chat_id] = this.histories[chat_id] || []).push(msg);
+    if (this.onMessage) await this.onMessage(msg);
     return msg;
   }
   async markRead() { return { ok: true, dummy: true }; }

@@ -5,7 +5,7 @@
     "qrcode": "^1.5.4",
     "teleproto": "^1.237.0"
   },
-  "description": "Gateway MTProto userbot ringan untuk agen AI menangani akun Telegram pemilik sendiri (PR 2: login QR + session terenkripsi)",
+  "description": "Gateway MTProto userbot ringan untuk agen AI menangani akun Telegram pemilik sendiri (PR 3: webhook + policy auto-reply)",
   "engines": {
     "node": ">=18"
   },
@@ -17,5 +17,5 @@
     "test": "node --test",
     "login:qr": "node scripts/login-qr.js"
   },
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

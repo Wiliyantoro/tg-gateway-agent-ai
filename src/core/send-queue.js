@@ -3,9 +3,9 @@ const { classifyFloodError } = require('../utils/flood');
 // Send queue serial global dengan jeda antar kirim, pause flood,
 // kill switch, dan idempotency key.
 class SendQueue {
-  constructor({ delayMinMs = 3000, delayMaxMs = 7000, sleep = ms => new Promise(r => setTimeout(r, ms)), random = Math.random } = {}) {
+  constructor({ delayMinMs = 3000, delayMaxMs = 7000, sleep = ms => new Promise(r => setTimeout(r, ms)), random = Math.random, onFlood = null } = {}) {
     this.delayMinMs = delayMinMs; this.delayMaxMs = delayMaxMs;
-    this.sleep = sleep; this.random = random;
+    this.sleep = sleep; this.random = random; this.onFlood = onFlood;
     this.chain = Promise.resolve();
     this.paused = false; this.pauseUntil = 0; this.stopped = false;
     this.done = new Map(); // idempotencyKey -> hasil
@@ -43,6 +43,7 @@ class SendQueue {
           this.pauseUntil = Date.now() + c.waitSeconds * 1000;
         if (c.action === 'stop') this.stopped = true;
         err.flood = c;
+        if (this.onFlood && ['flood_wait','slowmode_wait','peer_flood','auth_key_duplicated'].includes(c.type)) { try { this.onFlood(c); } catch { /* abaikan */ } }
         throw err;
       }
     };
