@@ -27,6 +27,7 @@ function normalizeMessage(m, chatId, ownerId) {
     id: m.id, chat_id: chatId, sender_id: senderId, text,
     outgoing: Boolean(m.out), date: m.date || null,
     reply_to: (m.replyTo && m.replyTo.replyToMsgId) || null,
+    ...(m.missed ? { missed: true } : {}),
     trust: trustMarker({ senderId, ownerId, chatId, text, outgoing: m.out }),
   };
 }
@@ -65,7 +66,7 @@ class TeleprotoAdapter {
       connectionRetries: 5,
       deviceModel: DEVICE_MODEL,
       systemVersion: `Node ${process.version}`,
-      appVersion: '0.2.0',
+      appVersion: '0.3.0',
       langCode: 'id',
     };
     if (this.clientFactory) return this.clientFactory({ sessionString: sessionString || '', apiId, apiHash, params });
@@ -81,7 +82,7 @@ class TeleprotoAdapter {
       this.client.addEventHandler((event) => {
         try {
           const chatId = event.chatId != null ? this._chatIdFromRaw(event.chatId, event.isChannel, event.isGroup) : null;
-          this.onMessage(normalizeMessage(event.message, chatId, this.me && this.me.id));
+          this.onMessage(normalizeMessage({ ...event.message, missed: event.missed || event.message.missed }, chatId, this.me && this.me.id));
         } catch { /* handler tidak boleh menjatuhkan client */ }
       }, new NewMessage({}));
     };

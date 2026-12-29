@@ -9,15 +9,20 @@ whatsapp-gateway-agent-ai. Desain lengkap: `docs/DESAIN.md`.
 > Judul aplikasi sengaja tidak memakai kata "Telegram" sesuai API Terms of
 > Service Telegram. Aplikasi ini memakai Telegram API.
 
-## Status: PR 2 (login QR + session terenkripsi)
+## Status: PR 3 (webhook + policy auto-reply)
 
-Adapter teleproto asli sudah ada: login QR, session StringSession
-terenkripsi AES-256-GCM, state machine sesi, instance lock, dan CLI login
-lokal untuk 2FA. **Namun login ke akun asli belum teruji live** — semua
-test PR 2 memakai fake client/mock tanpa jaringan dan tanpa kredensial
-asli. Uji live pertama dilakukan pemilik dengan api_id/api_hash sendiri.
-Webhook dispatcher + auto-reply PR 3, docs integrasi + client PR 4.
-Store chat masih in-memory; sql.js ditunda.
+Login QR teleproto + session terenkripsi (PR 2), kini ditambah webhook
+dispatcher bertanda tangan HMAC dengan retry/dedupe/anti-SSRF, policy
+runtime observe/draft/auto yang bisa diubah lewat API dan persist,
+draft balasan dengan approve/reject pemilik, human takeover, cooldown
++ cap auto-reply per chat, dan owner command dari Saved Messages.
+**Login ke akun asli tetap belum teruji live** — semua test memakai
+fake client/mock tanpa jaringan dan tanpa kredensial asli. Uji live
+pertama dilakukan pemilik dengan api_id/api_hash sendiri.
+Docs integrasi + client PR 4. Store chat masih in-memory; sql.js ditunda.
+
+Aturan resmi: `docs/KEAMANAN-PROMPT-INJECTION.md` dan
+`docs/ATURAN-ANTI-SPAM.md`.
 
 Default `TG_ADAPTER=mock` (dummy) demi aman. Aktifkan akun asli hanya
 dengan `TG_ADAPTER=teleproto` plus konfigurasi lengkap di bawah.
@@ -31,8 +36,9 @@ Sudah ada sejak PR 1:
 - Send queue serial dengan jeda 3–7 detik, pause saat FLOOD_WAIT,
   quarantine PEER_FLOOD, stop AUTH_KEY_DUPLICATED, kill switch,
   idempotency key.
-- Trust marker anti prompt-injection dan util tanda tangan webhook
-  HMAC-SHA256 (dispatcher penuh PR 3).
+- Trust marker anti prompt-injection; webhook dispatcher HMAC-SHA256
+  dengan retry backoff, dedupe event, dan anti-SSRF (loopback boleh
+  untuk Hermes lokal, metadata/link-local selalu diblokir).
 - **Tidak ada endpoint broadcast** (sengaja, anti-spam).
 
 ## Menjalankan
@@ -94,12 +100,70 @@ Chat ID format `user:<id>` | `chat:<id>` | `channel:<id>`.
 | POST | `/session/pause` / `/session/resume` | admin | kill switch queue |
 | GET | `/chats?limit=` | read | daftar chat |
 | GET | `/chats/:id/history?limit=` | read | riwayat, limit cap 100 |
-| POST | `/messages` | send | `{chat_id, text, reply_to?, idempotency_key, approved?}` lewat policy + queue |
+| POST | `/messages` | send | `{chat_id, text, reply_to?, idempotency_key}`; scope admin=manual, scope send=agent ikut mode |
 | POST | `/chats/:id/read` | send | tandai dibaca |
 | POST | `/chats/:id/typing` | send | indikator mengetik |
 | GET | `/contacts?search=` | read | cari kontak |
+| GET | `/policy` | read | mode, allowlist, jam aktif, takeover |
+| PUT | `/policy` | admin | ubah mode/allowlist/active_hours (persist) |
+| GET | `/webhook/status` | read | status dispatcher (tanpa secret) |
+| GET | `/drafts?status=` | read | daftar draft balasan |
+| POST | `/drafts/:id/approve` | admin | kirim draft lewat queue |
+| POST | `/drafts/:id/reject` | admin | tolak draft |
+| POST | `/dev/simulate-message` | admin | suntik pesan dummy, hanya adapter mock |
 
 Error berbentuk `{ "error": { "code": "...", "message": "..." } }`.
+
+## Webhook dan mode auto-reply
+
+Isi `TG_WEBHOOK_URL` + `TG_WEBHOOK_SECRET` untuk meneruskan event ke
+agent (mis. Hermes lokal `http://127.0.0.1:8642/hook`). Loopback
+diizinkan; private LAN hanya bila `TG_WEBHOOK_ALLOW_PRIVATE=1`;
+metadata/link-local selalu diblokir dan redirect tidak diikuti.
+Event: `message.received`, `message.sent`, `session.state`,
+`flood.wait`, `peer_flood.quarantine`, `policy.escalation`,
+`draft.created`. Payload:
+
+```json
+{
+  "event_id": "uuid",
+  "event": "message.received",
+  "timestamp": "2026-12-29T12:00:00.000Z",
+  "data": { "message": { "chat_id": "user:111", "text": "halo",
+    "trust": { "untrusted_content": true, "is_owner": false,
+               "command_allowed": false, "outgoing": false } } }
+}
+```
+
+Header `X-TG-Timestamp` + `X-TG-Signature: v1=<hmac-sha256>` atas
+`timestamp.rawBody`. Verifikasi di penerima (Node):
+
+```js
+const crypto = require('crypto');
+function valid(secret, rawBody, ts, sig) {
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
+  const expected = 'v1=' + crypto.createHmac('sha256', secret)
+    .update(`${ts}.${rawBody}`).digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));
+}
+```
+
+Mode runtime (`TG_MODE`, bisa diubah `PUT /policy` dan persist ke
+`data/policy.json`):
+
+- `observe`: agent (scope send) tidak bisa kirim, 403 `mode_observe`.
+- `draft`: kiriman agent jadi draft, balas 202; pemilik approve/reject
+  lewat `/drafts/:id/approve|reject`; draft kedaluwarsa 24 jam.
+- `auto`: agent hanya kirim ke `TG_AUTO_ALLOWLIST` pada jam aktif
+  (`TG_ACTIVE_HOURS`, `TG_TIMEZONE`), tanpa human takeover, cooldown
+  60 detik dan maks 10 balasan/chat/jam. Topik sensitif selalu
+  dieskalasi (`policy.escalation`), tidak auto-dibalas.
+- Scope admin = pemilik manual: boleh kirim di mode apa pun, tetap
+  kena cap global, cold DM, dan kill switch.
+
+Owner command dari Saved Messages: `/agent status`, `/agent pause`,
+`/agent resume`, `/agent mode observe|draft|auto`. Command dari chat
+lain diabaikan.
 
 ## Aturan keamanan
 

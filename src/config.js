@@ -41,8 +41,23 @@ function loadConfig(env = process.env) {
     sendCapPerDay: intEnv(env, 'TG_SEND_CAP_PER_DAY', 100),
     sendDelayMinMs: intEnv(env, 'TG_SEND_DELAY_MIN_MS', 3000),
     sendDelayMaxMs: intEnv(env, 'TG_SEND_DELAY_MAX_MS', 7000),
-    allowlist: new Set(String(env.TG_ALLOWLIST || '').split(',').map(s => s.trim()).filter(Boolean)),
+    // TG_AUTO_ALLOWLIST nama resmi PR 3; TG_ALLOWLIST (PR 1) tetap diterima.
+    allowlist: new Set(String(env.TG_AUTO_ALLOWLIST || env.TG_ALLOWLIST || '').split(',').map(s => s.trim()).filter(Boolean)),
     ownerId: env.TG_OWNER_ID || null,
+    activeHours: env.TG_ACTIVE_HOURS || null,
+    timezone: env.TG_TIMEZONE || 'Asia/Makassar',
+    takeoverPauseMs: intEnv(env, 'TG_TAKEOVER_PAUSE_MS', 30 * 60 * 1000),
+    autoCooldownMs: intEnv(env, 'TG_AUTO_COOLDOWN_MS', 60 * 1000),
+    autoMaxPerChatHour: intEnv(env, 'TG_AUTO_MAX_PER_CHAT_HOUR', 10),
+    draftTtlMs: intEnv(env, 'TG_DRAFT_TTL_MS', 24 * 3600 * 1000),
+    webhook: {
+      url: env.TG_WEBHOOK_URL || null,
+      secret: env.TG_WEBHOOK_SECRET || null,
+      timeoutMs: intEnv(env, 'TG_WEBHOOK_TIMEOUT_MS', 5000),
+      maxAttempts: intEnv(env, 'TG_WEBHOOK_MAX_ATTEMPTS', 5),
+      allowPrivate: env.TG_WEBHOOK_ALLOW_PRIVATE === '1',
+      retryBaseMs: intEnv(env, 'TG_WEBHOOK_RETRY_BASE_MS', 1000),
+    },
   };
 }
 module.exports = { loadConfig, parseApiKeys, sha256 };
