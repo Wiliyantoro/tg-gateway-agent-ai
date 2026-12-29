@@ -129,7 +129,10 @@ Default naik bertahap observe -> draft -> auto atas persetujuan pemilik.
 2. Login QR + enkripsi session + status.
 3. Webhook + policy engine + anti-ban queue.
 4. Docs: AGENT-RUNBOOK, ATURAN-ANTI-SPAM, KEAMANAN-PROMPT-INJECTION,
-   INTEGRASI-APP + client PHP/Python/Node.
+   INTEGRASI-APP + client PHP/Python/Node. (PR 4 dummy-tested:
+   agent-connect lawan mock, client Node/Python lawan dummy server,
+   contoh webhook receiver; client PHP belum teruji runtime di mesin
+   tanpa php. Login/pasang live tetap belum.)
 
 ## Keputusan menunggu pemilik
 a. Mode awal observe -> draft (rekomendasi) atau langsung auto allowlist.

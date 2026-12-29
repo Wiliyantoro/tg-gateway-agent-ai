@@ -20,7 +20,7 @@ async function main() {
   // tidak ada loop login dan tidak mengirim kode login sendiri.
   const status = await adapter.startup().catch(e => ({ state: 'error', login_error: e.code || 'startup_failed' }));
   const server = app.listen(config.port, config.host, () => {
-    console.log(`tg-gateway-agent-ai 0.3.0 di http://${config.host}:${config.port} adapter=${config.adapter} state=${status.state} mode=${config.mode}`);
+    console.log(`tg-gateway-agent-ai 0.4.0 di http://${config.host}:${config.port} adapter=${config.adapter} state=${status.state} mode=${config.mode}`);
   });
 
   let shuttingDown = false;

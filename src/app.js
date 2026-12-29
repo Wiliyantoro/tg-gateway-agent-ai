@@ -14,7 +14,7 @@ const { TeleprotoAdapter } = require('./adapters/teleproto');
 const { SessionStore } = require('./core/session-store');
 
 const CHAT_ID_RE = /^(user|chat|channel):\d+$/;
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 function buildAdapter(config, deps = {}) {
   if (deps.adapter) return deps.adapter;
