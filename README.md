@@ -9,7 +9,7 @@ whatsapp-gateway-agent-ai. Desain lengkap: `docs/DESAIN.md`.
 > Judul aplikasi sengaja tidak memakai kata "Telegram" sesuai API Terms of
 > Service Telegram. Aplikasi ini memakai Telegram API.
 
-## Status: PR 5 (lengkap: media, aksi, dashboard, backup) — versi 0.5.1
+## Status: resolve username + dialog limit — versi 0.6.0
 
 Login QR teleproto + session terenkripsi (PR 2), webhook dispatcher
 HMAC + policy observe/draft/auto + draft approval + owner command
@@ -23,8 +23,15 @@ bermanifest checksum, skill agent, dan panduan pengguna (PR 5).
 Versi 0.5.1 memperbaiki **rich message** (mis. jawaban final bot
 Hermes): teks dibaca dari `richText`/`richMarkdown` teleproto dan
 ditandai `rich: true` (+ `rich_markdown`), termasuk ambil konten
-penuh via `fetchRichMessage()` bila terpotong. Perbaikan ini teruji
-dummy; verifikasi live menunggu deploy.
+penuh via `fetchRichMessage()` bila terpotong.
+Versi 0.6.0 menambah **resolve username**: `POST /chats/resolve`
+`{"username":"@nama"}` membuka DM lama di luar dialog teratas
+(termasuk yang bukan kontak) dan mengembalikan `chat_id` untuk
+history/search/send; history/search/send juga menerima `@username`
+langsung sebagai chat_id. `GET /chats` limit bisa dinaikkan sampai
+500 dan menerima `include_archived=1` (default tanpa arsip).
+Entity tak dikenal kini 404 `chat_not_found` dengan saran resolve,
+bukan 500. Teruji dummy; verifikasi live menunggu deploy.
 Store chat masih in-memory; sql.js ditunda.
 
 Panduan: `docs/PANDUAN-PENGGUNA.md` (pemilik), `docs/AGENT-RUNBOOK.md`
@@ -122,8 +129,9 @@ Chat ID format `user:<id>` | `chat:<id>` | `channel:<id>`.
 | POST | `/session/login/cancel` | admin | batalkan login QR |
 | POST | `/session/logout` | admin | wajib `{confirm:true}`, hapus session terenkripsi |
 | POST | `/session/pause` / `/session/resume` | admin | kill switch queue |
-| GET | `/chats?limit=` | read | daftar chat |
-| GET | `/chats/:id/history?limit=` | read | riwayat, limit cap 100 |
+| GET | `/chats?limit=&include_archived=1` | read | daftar chat, limit cap 500, default tanpa arsip |
+| POST | `/chats/resolve` | read | `{username:"@nama"}` -> chat_id (DM lama di luar dialog) |
+| GET | `/chats/:id/history?limit=` | read | riwayat, limit cap 100; `:id` boleh `@username` |
 | POST | `/messages` | send | `{chat_id, text, reply_to?, idempotency_key}`; scope admin=manual, scope send=agent ikut mode |
 | POST | `/chats/:id/read` | send | tandai dibaca |
 | POST | `/chats/:id/typing` | send | indikator mengetik |

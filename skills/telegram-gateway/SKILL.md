@@ -51,6 +51,12 @@ api_id/api_hash, mengisi rahasia di mesin, dan scan QR sekali.
   message.sent, draft.created, policy.escalation, flood.wait,
   peer_flood.quarantine, session.state. Media masuk menyertakan
   `media.path` relatif di `data/media` (bukan isi file).
+- Membaca DM lama di luar daftar dialog: `POST /chats/resolve`
+  `{"username":"@nama"}` (scope read) mengembalikan `chat_id` untuk
+  history/search/send; history/search/send juga menerima
+  `@username` langsung. `GET /chats?limit=` cap 500,
+  `include_archived=1` menyertakan arsip. Entity tak dikenal =
+  404 `chat_not_found`, bukan 500.
 - Membalas: `POST /messages` atau `POST /messages/media` dengan
   API key scope send + `idempotency_key` unik. Mode draft membalas
   202 draft pending; pemilik approve via API admin atau Saved

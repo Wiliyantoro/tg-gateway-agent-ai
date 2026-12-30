@@ -42,7 +42,11 @@ class TgGatewayClient {
 
   health() { return this.request('GET', '/health'); }
   sessionStatus() { return this.request('GET', '/session/status'); }
-  listChats(limit = 50) { return this.request('GET', `/chats?limit=${limit}`); }
+  listChats(limit = 50, includeArchived = false) {
+    return this.request('GET', `/chats?limit=${limit}${includeArchived ? '&include_archived=1' : ''}`);
+  }
+  // Resolve @username -> chat_id (DM lama di luar dialog teratas).
+  resolveChat(username) { return this.request('POST', '/chats/resolve', { username }); }
   history(chatId, limit = 50) {
     return this.request('GET', `/chats/${encodeURIComponent(chatId)}/history?limit=${limit}`);
   }

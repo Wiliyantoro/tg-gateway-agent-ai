@@ -130,6 +130,17 @@ Uji bertahap: kirim pesan ke Saved Messages pemilik, baca lewat
 `GET /chats` + history, pastikan webhook `message.received` sampai ke
 agent dengan trust marker. Jangan langsung uji ke chat orang lain.
 
+DM lama di luar daftar dialog (bukan kontak / di luar limit) dibuka
+lewat resolve username, tanpa kirim pesan dulu:
+
+```bash
+curl -s -X POST -H "X-API-Key: $TG_READ_KEY" -H 'Content-Type: application/json' \
+  -d '{"username":"@nama"}' http://127.0.0.1:3200/chats/resolve
+# -> {chat:{chat_id:"user:<id>",...}} lalu GET /chats/user:<id>/history
+# history/search/send juga menerima @username langsung sebagai chat_id.
+# GET /chats?limit=500&include_archived=1 untuk dialog lebih banyak + arsip.
+```
+
 ### Naik mode
 
 Atas persetujuan pemilik saja, lewat API (persist) atau perintah
