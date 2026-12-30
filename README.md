@@ -9,7 +9,7 @@ whatsapp-gateway-agent-ai. Desain lengkap: `docs/DESAIN.md`.
 > Judul aplikasi sengaja tidak memakai kata "Telegram" sesuai API Terms of
 > Service Telegram. Aplikasi ini memakai Telegram API.
 
-## Status: PR 5 (lengkap: media, aksi, dashboard, backup) — versi 0.5.0
+## Status: PR 5 (lengkap: media, aksi, dashboard, backup) — versi 0.5.1
 
 Login QR teleproto + session terenkripsi (PR 2), webhook dispatcher
 HMAC + policy observe/draft/auto + draft approval + owner command
@@ -20,9 +20,11 @@ edited/deleted/reaction/read, CI, media masuk/keluar
 (foto/dokumen/voice/lokasi/polling), aksi edit/hapus/forward/reaksi/
 pin/arsip/bisu/cari/terjadwal, dashboard + metrik, backup-restore
 bermanifest checksum, skill agent, dan panduan pengguna (PR 5).
-**Login ke akun asli tetap belum teruji live** — semua test memakai
-fake client/mock tanpa jaringan dan tanpa kredensial asli. Uji live
-pertama dilakukan pemilik dengan api_id/api_hash sendiri.
+Versi 0.5.1 memperbaiki **rich message** (mis. jawaban final bot
+Hermes): teks dibaca dari `richText`/`richMarkdown` teleproto dan
+ditandai `rich: true` (+ `rich_markdown`), termasuk ambil konten
+penuh via `fetchRichMessage()` bila terpotong. Perbaikan ini teruji
+dummy; verifikasi live menunggu deploy.
 Store chat masih in-memory; sql.js ditunda.
 
 Panduan: `docs/PANDUAN-PENGGUNA.md` (pemilik), `docs/AGENT-RUNBOOK.md`

@@ -61,17 +61,38 @@ function peerToChatId(peer) {
   if (peer.className === 'PeerChannel') return `channel:${peer.channelId}`;
   return null;
 }
-function normalizeMessage(m, chatId, ownerId) {
+// Rich message (layer 228, mis. jawaban final bot Hermes): teks ada di
+// richMessage (pohon PageBlock), field message kosong. teleproto 1.237.1
+// menyediakan getter richText/richMarkdown (undefined bila bukan rich) dan
+// fetchRichMessage() bila richMessage.part (konten terpotong).
+function richField(m, name) {
+  try { const v = m && m[name]; return v != null ? String(v) : null; } catch { return null; }
+}
+function normalizeMessage(m, chatId, ownerId, extra) {
   const senderId = m.senderId != null ? String(m.senderId) : null;
-  const text = m.message != null ? String(m.message) : (m.text != null ? String(m.text) : '');
+  const richText = richField(m, 'richText');
+  const richMarkdown = richField(m, 'richMarkdown');
+  const isRich = Boolean(m.richMessage) || richText != null;
+  const text = m.message ? String(m.message)
+    : (richText || (m.text != null ? String(m.text) : ''));
   return {
     id: m.id, chat_id: chatId, sender_id: senderId, text,
     outgoing: Boolean(m.out), date: m.date || null,
     reply_to: (m.replyTo && m.replyTo.replyToMsgId) || null,
+    ...(isRich ? { rich: true, ...(richMarkdown ? { rich_markdown: richMarkdown } : {}) } : {}),
     ...(mediaMetaOf(m) ? { media: mediaMetaOf(m) } : {}),
-    ...(m.missed ? { missed: true } : {}),
+    ...((m.missed || (extra && extra.missed)) ? { missed: true } : {}),
     trust: trustMarker({ senderId, ownerId, chatId, text, outgoing: m.out }),
   };
+}
+// Varian async: bila rich message terpotong (richMessage.part), ambil konten
+// penuh dulu via fetchRichMessage() (update in place). Gagal fetch tidak
+// menggagalkan normalisasi: teks parsial richText tetap dipakai.
+async function normalizeMessageFull(m, chatId, ownerId, extra) {
+  if (m && m.richMessage && m.richMessage.part && typeof m.fetchRichMessage === 'function') {
+    try { await m.fetchRichMessage(); } catch { /* pakai konten parsial */ }
+  }
+  return normalizeMessage(m, chatId, ownerId, extra);
 }
 function meOf(user) {
   if (!user) return null;
@@ -110,7 +131,7 @@ class TeleprotoAdapter {
       connectionRetries: 5,
       deviceModel: DEVICE_MODEL,
       systemVersion: `Node ${process.version}`,
-      appVersion: '0.5.0',
+      appVersion: '0.5.1',
       langCode: 'id',
     };
     if (this.clientFactory) return this.clientFactory({ sessionString: sessionString || '', apiId, apiHash, params });
@@ -136,21 +157,23 @@ class TeleprotoAdapter {
     const attachAll = (events, Api) => {
       const { NewMessage, EditedMessage, DeletedMessage, MessageRead, Raw } = events;
       if (NewMessage && this.onMessage) {
-        this.client.addEventHandler((event) => {
+        this.client.addEventHandler(async (event) => {
           try {
             const chatId = event.chatId != null ? this._chatIdFromRaw(event.chatId, event.isChannel, event.isGroup) : null;
             this._rememberRaw(chatId, event.message);
-            this.onMessage(normalizeMessage({ ...event.message, missed: event.missed || event.message.missed }, chatId, this.me && this.me.id));
+            // Jangan spread event.message: getter richText/richMarkdown hilang.
+            this.onMessage(await normalizeMessageFull(event.message, chatId, this.me && this.me.id,
+              { missed: event.missed || event.message.missed }));
           } catch { /* handler tidak boleh menjatuhkan client */ }
         }, new NewMessage({}));
       }
       if (EditedMessage) {
-        this.client.addEventHandler((event) => {
+        this.client.addEventHandler(async (event) => {
           try {
             const chatId = event.chatId != null ? this._chatIdFromRaw(event.chatId, event.isChannel, event.isGroup) : null;
             this._rememberRaw(chatId, event.message);
             emitEvent('message.edited', {
-              message: normalizeMessage(event.message, chatId, this.me && this.me.id),
+              message: await normalizeMessageFull(event.message, chatId, this.me && this.me.id),
             });
           } catch { /* abaikan */ }
         }, new EditedMessage({}));
@@ -425,7 +448,7 @@ class TeleprotoAdapter {
   async history(chatId, limit = 50) {
     const entity = await this._entity(chatId);
     const msgs = await this.client.getMessages(entity, { limit: Math.min(limit, 100) });
-    return [...msgs].reverse().map(m => normalizeMessage(m, chatId, this.me && this.me.id));
+    return Promise.all([...msgs].reverse().map(m => normalizeMessageFull(m, chatId, this.me && this.me.id)));
   }
   async listContacts(search = '') {
     this._requireConnected();
@@ -445,7 +468,7 @@ class TeleprotoAdapter {
       message: text,
       ...(replyTo ? { replyTo: Number(replyTo) } : {}),
     });
-    return normalizeMessage(m, chatId, this.me && this.me.id);
+    return normalizeMessageFull(m, chatId, this.me && this.me.id);
   }
 
   async downloadMedia(msg) {
@@ -482,12 +505,12 @@ class TeleprotoAdapter {
       });
     }
     this._rememberRaw(chatId, m);
-    return normalizeMessage(m, chatId, this.me && this.me.id);
+    return normalizeMessageFull(m, chatId, this.me && this.me.id);
   }
   async editMessage(chatId, messageId, text) {
     const entity = await this._entity(chatId);
     const m = await this.client.editMessage(entity, { message: Number(messageId), text });
-    return normalizeMessage(m, chatId, this.me && this.me.id);
+    return normalizeMessageFull(m, chatId, this.me && this.me.id);
   }
   async deleteMessage(chatId, messageId, revoke = true) {
     const entity = await this._entity(chatId);
@@ -501,7 +524,7 @@ class TeleprotoAdapter {
       messages: [Number(messageId)], fromPeer,
     });
     const m = Array.isArray(msgs) ? msgs[0] : msgs;
-    return normalizeMessage(m, toChatId, this.me && this.me.id);
+    return normalizeMessageFull(m, toChatId, this.me && this.me.id);
   }
   async reactMessage(chatId, messageId, emoji) {
     const entity = await this._entity(chatId);
@@ -554,20 +577,21 @@ class TeleprotoAdapter {
     const msgs = await this.client.getMessages(entity, {
       limit: Math.min(limit, 100), search: String(query || ''),
     });
-    return [...msgs].map(m => normalizeMessage(m, chatId, this.me && this.me.id));
+    return Promise.all([...msgs].map(m => normalizeMessageFull(m, chatId, this.me && this.me.id)));
   }
   async scheduleMessage(chatId, text, sendAt) {
     const entity = await this._entity(chatId);
     const m = await this.client.sendMessage(entity, {
       message: text, schedule: new Date(sendAt),
     });
-    return { ...normalizeMessage(m, chatId, this.me && this.me.id),
+    return { ...(await normalizeMessageFull(m, chatId, this.me && this.me.id)),
       send_at: new Date(sendAt).toISOString(), scheduled: true };
   }
   async listScheduled(chatId) {
     const entity = await this._entity(chatId);
     const msgs = await this.client.getMessages(entity, { scheduled: true, limit: 100 });
-    return [...msgs].map(m => ({ ...normalizeMessage(m, chatId, this.me && this.me.id), scheduled: true }));
+    const out = await Promise.all([...msgs].map(m => normalizeMessageFull(m, chatId, this.me && this.me.id)));
+    return out.map(m => ({ ...m, scheduled: true }));
   }
   async deleteScheduled(chatId, messageId) {
     const entity = await this._entity(chatId);
@@ -593,4 +617,4 @@ class TeleprotoAdapter {
     return { ok: true };
   }
 }
-module.exports = { TeleprotoAdapter, peerIdOf, peerToChatId, mediaMetaOf, normalizeMessage, meOf, DEVICE_MODEL };
+module.exports = { TeleprotoAdapter, peerIdOf, peerToChatId, mediaMetaOf, normalizeMessage, normalizeMessageFull, meOf, DEVICE_MODEL };
