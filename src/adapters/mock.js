@@ -1,4 +1,5 @@
 'use strict';
+const { normalizeUsername, isUsernameRef, invalidUsernameError, chatNotFoundError } = require('../utils/username');
 // Adapter dummy in-memory. Semua data contoh, BUKAN data asli.
 // State machine login ditiru supaya alur HTTP PR 2 teruji tanpa jaringan:
 // needs_login -> qr_pending -> connected (setelah loginDelayMs).
@@ -17,13 +18,22 @@ class MockAdapter {
       { id: 'user:222', type: 'user', title: 'Orang Asing Dummy', is_contact: false, has_interacted: false, unread: 0 },
       { id: 'chat:333', type: 'chat', title: 'Grup Dummy', is_contact: false, has_interacted: true, unread: 2 },
       { id: 'user:999', type: 'user', title: 'Pesan Tersimpan Dummy', is_contact: true, has_interacted: true, unread: 0 },
+      { id: 'user:666', type: 'user', title: 'Chat Arsip Dummy', is_contact: true, has_interacted: true, unread: 0, archived: true },
     ];
+    // User dummy yang TIDAK ada di daftar dialog (DM lama), hanya bisa
+    // dibuka lewat resolve username. Meniru kasus DM di luar 100 teratas.
+    this.resolvable = {
+      dummy_lama: { id: 'user:777', type: 'user', title: 'DM Lama Dummy', username: 'dummy_lama', is_contact: false, has_interacted: true, unread: 0 },
+      grup_lama: { id: 'chat:888', type: 'chat', title: 'Grup Lama Dummy', username: 'grup_lama', is_contact: false, has_interacted: true, unread: 0 },
+    };
     this.histories = {
       'user:111': Array.from({ length: 150 }, (_, i) => ({
         id: i + 1, chat_id: 'user:111', sender_id: '111',
         text: `pesan dummy ${i + 1}`, outgoing: i % 2 === 0, date: 1700000000 + i,
       })),
       'chat:333': [{ id: 1, chat_id: 'chat:333', sender_id: '444', text: 'halo grup dummy', outgoing: false, date: 1700000000 }],
+      'user:777': [{ id: 1, chat_id: 'user:777', sender_id: '777', text: 'halo dari DM lama dummy', outgoing: false, date: 1700000000 }],
+      'chat:888': [{ id: 1, chat_id: 'chat:888', sender_id: '444', text: 'halo grup lama dummy', outgoing: false, date: 1700000000 }],
     };
     this.contacts = [
       { id: 'user:111', name: 'Kontak Dummy A', username: 'dummy_a' },
@@ -68,14 +78,45 @@ class MockAdapter {
     return this.status();
   }
   async disconnect() { clearTimeout(this._loginTimer); }
-  async listChats(limit = 50) { return this.chats.slice(0, limit); }
-  async getChat(chatId) { return this.chats.find(c => c.id === chatId) || null; }
-  async history(chatId, limit = 50) { return (this.histories[chatId] || []).slice(-limit); }
+  async listChats(limit = 50, { includeArchived = false } = {}) {
+    const all = includeArchived ? this.chats : this.chats.filter(c => !c.archived);
+    return all.slice(0, Math.min(Math.max(limit, 1), 500));
+  }
+  async resolveUsername(username) {
+    const name = normalizeUsername(username);
+    if (!name) throw invalidUsernameError(username);
+    const found = this.resolvable[name]
+      || this.chats.find(c => c.username === name)
+      || (() => { const ct = this.contacts.find(c => c.username === name);
+        return ct ? { id: ct.id, type: 'user', title: ct.name, username: ct.username, is_contact: true, has_interacted: false, unread: 0 } : null; })();
+    if (!found) throw chatNotFoundError(`@${name}`);
+    const meta = { ...found, chat_id: found.id };
+    if (!this.chats.some(c => c.id === meta.id)) this.chats.push({ ...meta });
+    return meta;
+  }
+  async canonicalChatId(ref) {
+    if (isUsernameRef(ref)) return (await this.resolveUsername(ref)).id;
+    return ref;
+  }
+  async getChat(chatId) {
+    if (isUsernameRef(chatId)) {
+      try { return await this.resolveUsername(chatId); }
+      catch (e) { if (e.code === 'chat_not_found') return null; throw e; }
+    }
+    return this.chats.find(c => c.id === chatId) || null;
+  }
+  async history(chatId, limit = 50) {
+    chatId = await this.canonicalChatId(chatId);
+    if (!this.chats.some(c => c.id === chatId) && !this.histories[chatId])
+      throw chatNotFoundError(chatId);
+    return (this.histories[chatId] || []).slice(-limit);
+  }
   async listContacts(search = '') {
     const q = String(search).toLowerCase();
     return this.contacts.filter(c => !q || c.name.toLowerCase().includes(q) || c.username.includes(q));
   }
   async sendMessage(chatId, text, replyTo) {
+    chatId = await this.canonicalChatId(chatId);
     const msg = { id: this.nextId++, chat_id: chatId, text, reply_to: replyTo || null, outgoing: true, date: Math.floor(Date.now() / 1000), dummy: true };
     this.sent.push(msg);
     (this.histories[chatId] = this.histories[chatId] || []).push(msg);
@@ -160,6 +201,9 @@ class MockAdapter {
   async muteChat(chatId) { return this._chatFlag(chatId, 'muted', true); }
   async unmuteChat(chatId) { return this._chatFlag(chatId, 'muted', false); }
   async searchMessages(chatId, query, limit = 50) {
+    chatId = await this.canonicalChatId(chatId);
+    if (!this.chats.some(c => c.id === chatId) && !this.histories[chatId])
+      throw chatNotFoundError(chatId);
     const q = String(query || '').toLowerCase();
     return (this.histories[chatId] || [])
       .filter(m => String(m.text || '').toLowerCase().includes(q)).slice(-limit);

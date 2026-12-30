@@ -73,9 +73,15 @@ final class TgGatewayClient
         return $this->request('GET', '/session/status');
     }
 
-    public function listChats(int $limit = 50): ?array
+    public function listChats(int $limit = 50, bool $includeArchived = false): ?array
     {
-        return $this->request('GET', '/chats?limit=' . $limit);
+        return $this->request('GET', '/chats?limit=' . $limit . ($includeArchived ? '&include_archived=1' : ''));
+    }
+
+    /** Resolve @username -> chat_id (DM lama di luar dialog teratas). */
+    public function resolveChat(string $username): ?array
+    {
+        return $this->request('POST', '/chats/resolve', ['username' => $username]);
     }
 
     public function history(string $chatId, int $limit = 50): ?array

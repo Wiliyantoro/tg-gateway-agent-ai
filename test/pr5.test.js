@@ -44,11 +44,11 @@ const api = (base, key, method, p, body) => fetch(base + p, {
 });
 const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString('base64');
 
-test('port default 3200 dan versi 0.5.1', async () => {
+test('port default 3200 dan versi 0.6.0', async () => {
   assert.equal(loadConfig({}).port, 3200);
   const { server, base } = await startApp();
   const health = await (await fetch(base + '/health')).json();
-  assert.equal(health.version, '0.5.1');
+  assert.equal(health.version, '0.6.0');
   close(server);
 });
 
@@ -218,7 +218,7 @@ test('dashboard admin tanpa secret + metrics', async () => {
   let r = await fetch(`${base}/dashboard?key=${ADMIN}`);
   assert.equal(r.status, 200);
   const html = await r.text();
-  assert.match(html, /tg-gateway-agent-ai 0\.5\.1/);
+  assert.match(html, /tg-gateway-agent-ai 0\.6\.0/);
   assert.ok(!html.includes(ADMIN) && !html.includes('uji metrik'));
   r = await fetch(`${base}/dashboard?key=${AGENT}`);
   assert.equal(r.status, 401);

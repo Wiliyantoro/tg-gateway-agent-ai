@@ -1,5 +1,6 @@
 'use strict';
 const { trustMarker } = require('../utils/trust');
+const { normalizeUsername, isUsernameRef, invalidUsernameError, chatNotFoundError } = require('../utils/username');
 
 // Adapter MTProto asli (teleproto). teleproto hanya di-import dinamis saat
 // benar-benar connect/login, supaya jalur mock/test tetap ringan.
@@ -131,7 +132,7 @@ class TeleprotoAdapter {
       connectionRetries: 5,
       deviceModel: DEVICE_MODEL,
       systemVersion: `Node ${process.version}`,
-      appVersion: '0.5.1',
+      appVersion: '0.6.0',
       langCode: 'id',
     };
     if (this.clientFactory) return this.clientFactory({ sessionString: sessionString || '', apiId, apiHash, params });
@@ -410,18 +411,77 @@ class TeleprotoAdapter {
       e.code = 'not_connected'; throw e;
     }
   }
+  // Resolve @username -> entity + metadata chat, di-cache supaya
+  // history/search/send bisa memakai chat_id hasil resolve. Ini jalur
+  // membuka DM lama di luar dialog teratas tanpa kirim pesan dulu.
+  async resolveUsername(username) {
+    const name = normalizeUsername(username);
+    if (!name) throw invalidUsernameError(username);
+    this._requireConnected();
+    let entity;
+    try {
+      entity = await this.client.getEntity(`@${name}`);
+    } catch (err) {
+      const msg = String((err && (err.errorMessage || err.message)) || '');
+      if (/USERNAME_NOT_OCCUPIED|USERNAME_INVALID|No user has|Could not find the input entity/i.test(msg))
+        throw chatNotFoundError(`@${name}`);
+      throw err;
+    }
+    const id = peerIdOf(entity, null);
+    if (!id) throw chatNotFoundError(`@${name}`);
+    this.entityCache.set(id, entity);
+    const prev = this.chatMeta.get(id);
+    let hasInteracted = prev ? prev.has_interacted : false;
+    if (!hasInteracted && typeof this.client.getMessages === 'function') {
+      // DM lama yang pernah berinteraksi bukan cold DM; cek 1 pesan saja.
+      try {
+        const msgs = await this.client.getMessages(entity, { limit: 1 });
+        hasInteracted = Boolean(msgs && msgs.length);
+      } catch { /* abaikan: anggap belum berinteraksi */ }
+    }
+    const meta = {
+      id, chat_id: id, type: id.split(':')[0], title: titleOf(entity, null),
+      username: entity.username || name,
+      is_contact: Boolean(entity.contact),
+      has_interacted: hasInteracted,
+      unread: prev ? prev.unread : 0,
+    };
+    this.chatMeta.set(id, meta);
+    return meta;
+  }
   async _entity(chatId) {
     this._requireConnected();
+    if (isUsernameRef(chatId)) {
+      const meta = await this.resolveUsername(chatId);
+      return this.entityCache.get(meta.id);
+    }
     if (this.entityCache.has(chatId)) return this.entityCache.get(chatId);
     await this.listChats(100);
     if (this.entityCache.has(chatId)) return this.entityCache.get(chatId);
-    const e = new Error(`chat ${chatId} tidak dikenal; buka daftar chat dulu`);
-    e.code = 'chat_not_found'; throw e;
+    // ID numerik dikenal tapi di luar dialog teratas: session teleproto
+    // mungkin masih menyimpan access hash-nya.
+    const numeric = String(chatId).split(':')[1];
+    if (numeric && typeof this.client.getEntity === 'function') {
+      try {
+        const entity = await this.client.getEntity(Number(numeric));
+        if (entity) { this.entityCache.set(chatId, entity); return entity; }
+      } catch { /* jatuh ke chat_not_found di bawah */ }
+    }
+    throw chatNotFoundError(chatId);
+  }
+  // chat_id kanonis untuk referensi @username maupun user:<id>.
+  async canonicalChatId(ref) {
+    if (isUsernameRef(ref)) return (await this.resolveUsername(ref)).id;
+    return ref;
   }
 
-  async listChats(limit = 50) {
+  async listChats(limit = 50, { includeArchived = false } = {}) {
     this._requireConnected();
-    const dialogs = await this.client.getDialogs({ limit: Math.min(limit, 100) });
+    // teleproto: archived:false = folder 0 saja, tanpa opsi = semua.
+    const dialogs = await this.client.getDialogs({
+      limit: Math.min(Math.max(limit, 1), 500),
+      ...(includeArchived ? {} : { archived: false }),
+    });
     const out = [];
     for (const d of dialogs) {
       const entity = d.entity || null;
@@ -440,12 +500,17 @@ class TeleprotoAdapter {
     return out;
   }
   async getChat(chatId) {
+    if (isUsernameRef(chatId)) {
+      try { return await this.resolveUsername(chatId); }
+      catch (e) { if (e.code === 'chat_not_found') return null; throw e; }
+    }
     if (this.chatMeta.has(chatId)) return this.chatMeta.get(chatId);
     if (this.state !== 'connected') return null;
     await this.listChats(100);
     return this.chatMeta.get(chatId) || null;
   }
   async history(chatId, limit = 50) {
+    chatId = await this.canonicalChatId(chatId);
     const entity = await this._entity(chatId);
     const msgs = await this.client.getMessages(entity, { limit: Math.min(limit, 100) });
     return Promise.all([...msgs].reverse().map(m => normalizeMessageFull(m, chatId, this.me && this.me.id)));
@@ -463,6 +528,7 @@ class TeleprotoAdapter {
       .filter(c => !q || c.name.toLowerCase().includes(q) || (c.username || '').includes(q));
   }
   async sendMessage(chatId, text, replyTo) {
+    chatId = await this.canonicalChatId(chatId);
     const entity = await this._entity(chatId);
     const m = await this.client.sendMessage(entity, {
       message: text,
@@ -573,6 +639,7 @@ class TeleprotoAdapter {
   async muteChat(chatId) { return this._mute(chatId, Math.floor(Date.now() / 1000) + 365 * 24 * 3600); }
   async unmuteChat(chatId) { return this._mute(chatId, 0); }
   async searchMessages(chatId, query, limit = 50) {
+    chatId = await this.canonicalChatId(chatId);
     const entity = await this._entity(chatId);
     const msgs = await this.client.getMessages(entity, {
       limit: Math.min(limit, 100), search: String(query || ''),

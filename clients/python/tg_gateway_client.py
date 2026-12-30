@@ -55,8 +55,12 @@ class TgGatewayClient:
     def session_status(self):
         return self._request("GET", "/session/status")
 
-    def list_chats(self, limit=50):
-        return self._request("GET", f"/chats?limit={int(limit)}")
+    def list_chats(self, limit=50, include_archived=False):
+        suffix = "&include_archived=1" if include_archived else ""
+        return self._request("GET", f"/chats?limit={int(limit)}{suffix}")
+
+    def resolve_chat(self, username):
+        return self._request("POST", "/chats/resolve", {"username": username})
 
     def history(self, chat_id, limit=50):
         return self._request(

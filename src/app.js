@@ -11,13 +11,14 @@ const { normalizeMediaPayload, saveMediaBuffer, resolveLocalMediaPath } = requir
 const fs = require('fs');
 const path = require('path');
 const { trustMarker } = require('./utils/trust');
+const { normalizeUsername, isUsernameRef } = require('./utils/username');
 const QRCode = require('qrcode');
 const { MockAdapter } = require('./adapters/mock');
 const { TeleprotoAdapter } = require('./adapters/teleproto');
 const { SessionStore } = require('./core/session-store');
 
 const CHAT_ID_RE = /^(user|chat|channel):\d+$/;
-const VERSION = '0.5.1';
+const VERSION = '0.6.0';
 
 function buildAdapter(config, deps = {}) {
   if (deps.adapter) return deps.adapter;
@@ -276,9 +277,24 @@ function createApp(config, deps = {}) {
     };
   }
   function validChatId(req, res, next) {
-    if (!CHAT_ID_RE.test(req.params.id || req.body?.chat_id || ''))
-      return fail(res, 400, 'invalid_chat_id', 'format chat_id: user:<id>|chat:<id>|channel:<id>');
+    const ref = req.params.id || req.body?.chat_id || '';
+    if (!CHAT_ID_RE.test(ref) && !isUsernameRef(ref))
+      return fail(res, 400, 'invalid_chat_id', 'format chat_id: user:<id>|chat:<id>|channel:<id>|@username');
     next();
+  }
+  // Error adapter -> HTTP jujur: entity tak dikenal 404 (bukan 500),
+  // username format salah 400, sesi belum connect 503.
+  function adapterFail(res, err) {
+    const status = err.code === 'chat_not_found' || err.code === 'message_not_found'
+      || err.code === 'scheduled_not_found' ? 404
+      : err.code === 'invalid_username' ? 400 : 503;
+    return fail(res, status, err.code || 'adapter_failed', err.message);
+  }
+  // @username -> chat_id kanonis lewat resolve; selain itu apa adanya.
+  async function canonicalRef(ref) {
+    if (isUsernameRef(ref) && typeof adapter.canonicalChatId === 'function')
+      return adapter.canonicalChatId(ref);
+    return ref;
   }
 
   app.get('/health', async (req, res) => {
@@ -344,17 +360,35 @@ function createApp(config, deps = {}) {
   app.get('/webhook/status', auth('read'), (req, res) => res.json(dispatcher.getStatus()));
 
   app.get('/chats', auth('read'), async (req, res) => {
-    const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
-    res.json({ chats: await adapter.listChats(limit) });
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 500);
+    const includeArchived = ['1', 'true'].includes(String(req.query.include_archived || '').toLowerCase());
+    try { res.json({ chats: await adapter.listChats(limit, { includeArchived }) }); }
+    catch (err) { return adapterFail(res, err); }
+  });
+  // Resolve @username -> chat_id yang bisa dipakai history/search/send,
+  // termasuk DM lama di luar daftar dialog teratas.
+  app.post('/chats/resolve', auth('read'), async (req, res) => {
+    const username = req.body && req.body.username;
+    if (!normalizeUsername(username))
+      return fail(res, 400, 'invalid_username', 'username wajib format @nama (5-32 karakter, diawali huruf)');
+    try { res.json({ chat: await adapter.resolveUsername(username) }); }
+    catch (err) { return adapterFail(res, err); }
   });
   app.get('/chats/:id/history', auth('read'), validChatId, async (req, res) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100); // cap 100
-    res.json({ chat_id: req.params.id, messages: await adapter.history(req.params.id, limit) });
+    try {
+      const chatId = await canonicalRef(req.params.id);
+      res.json({ chat_id: chatId, messages: await adapter.history(chatId, limit) });
+    } catch (err) { return adapterFail(res, err); }
   });
-  app.post('/chats/:id/read', auth('send'), validChatId, async (req, res) =>
-    res.json(await adapter.markRead(req.params.id)));
-  app.post('/chats/:id/typing', auth('send'), validChatId, async (req, res) =>
-    res.json(await adapter.typing(req.params.id)));
+  app.post('/chats/:id/read', auth('send'), validChatId, async (req, res) => {
+    try { res.json(await adapter.markRead(await canonicalRef(req.params.id))); }
+    catch (err) { return adapterFail(res, err); }
+  });
+  app.post('/chats/:id/typing', auth('send'), validChatId, async (req, res) => {
+    try { res.json(await adapter.typing(await canonicalRef(req.params.id))); }
+    catch (err) { return adapterFail(res, err); }
+  });
   app.get('/contacts', auth('read'), async (req, res) =>
     res.json({ contacts: await adapter.listContacts(req.query.search || '') }));
 
@@ -363,10 +397,13 @@ function createApp(config, deps = {}) {
   // Field approved dari body TIDAK dipercaya lagi (persetujuan = scope admin
   // atau approve draft).
   app.post('/messages', auth('send'), validChatId, async (req, res) => {
-    const { chat_id, text, reply_to, idempotency_key } = req.body || {};
+    const { text, reply_to, idempotency_key } = req.body || {};
     if (!text || typeof text !== 'string') return fail(res, 400, 'invalid_text', 'text wajib string');
+    let chat_id;
+    try { chat_id = await canonicalRef(req.body.chat_id); }
+    catch (err) { return adapterFail(res, err); }
     const chat = await adapter.getChat(chat_id);
-    if (!chat) return fail(res, 404, 'chat_not_found', 'chat tidak ditemukan');
+    if (!chat) return fail(res, 404, 'chat_not_found', 'chat tidak ditemukan; resolve username dulu lewat POST /chats/resolve');
     const isAdmin = req.scopes.has('admin');
     const ctx = { chatId: chat_id, text, isContact: chat.is_contact, hasInteracted: chat.has_interacted };
     const verdict = isAdmin ? runtime.evaluateAdminSend(ctx) : runtime.evaluateAgentSend(ctx);
@@ -400,8 +437,13 @@ function createApp(config, deps = {}) {
   // ---- PR 5: media, aksi pesan/chat, terjadwal, dashboard, metrik ----
   // Policy kirim bersama teks/media/forward/terjadwal.
   async function evaluateSend(req, chatId, text) {
+    try { chatId = await canonicalRef(chatId); }
+    catch (err) {
+      return { error: [err.code === 'invalid_username' ? 400 : 404,
+        err.code || 'chat_not_found', err.message] };
+    }
     const chat = await adapter.getChat(chatId);
-    if (!chat) return { error: [404, 'chat_not_found', 'chat tidak ditemukan'] };
+    if (!chat) return { error: [404, 'chat_not_found', 'chat tidak ditemukan; resolve username dulu lewat POST /chats/resolve'] };
     const isAdmin = req.scopes.has('admin');
     const ctx = { chatId, text: text || '', isContact: chat.is_contact, hasInteracted: chat.has_interacted };
     const verdict = isAdmin ? runtime.evaluateAdminSend(ctx) : runtime.evaluateAgentSend(ctx);
@@ -410,12 +452,10 @@ function createApp(config, deps = {}) {
         emit('policy.escalation', { reason: verdict.reason, chat_id: chatId, source: 'agent_send' });
       return { error: [403, verdict.code, verdict.reason] };
     }
-    return { chat, isAdmin, verdict };
+    return { chat, chatId, isAdmin, verdict };
   }
   const denyReply = (res, error) => res.status(error[0]).json({ error: { code: error[1], message: error[2] } });
-  const actionFail = (res, err) => fail(res,
-    err.code === 'chat_not_found' || err.code === 'message_not_found' || err.code === 'scheduled_not_found' ? 404 : 503,
-    err.code || 'action_failed', err.message);
+  const actionFail = adapterFail;
 
   app.post('/messages/media', auth('send'), validChatId, async (req, res) => {
     const { chat_id, idempotency_key } = req.body || {};
@@ -427,6 +467,7 @@ function createApp(config, deps = {}) {
     }
     const ev = await evaluateSend(req, chat_id, media.caption);
     if (ev.error) return denyReply(res, ev.error);
+    const targetId = ev.chatId;
     if (ev.verdict.action === 'draft') {
       // Buffer draft disimpan ke data/media/outgoing, draft hanya menyimpan path.
       const stored = { ...media };
@@ -436,7 +477,7 @@ function createApp(config, deps = {}) {
         delete stored.buffer;
       }
       const { draft, deduplicated } = drafts.create({
-        chat_id, text: media.caption, kind: 'media', media: stored,
+        chat_id: targetId, text: media.caption, kind: 'media', media: stored,
         idempotency_key: idempotency_key || null,
       });
       if (!deduplicated) emit('draft.created', { draft });
@@ -447,7 +488,7 @@ function createApp(config, deps = {}) {
     }
     try {
       const msg = await sendMediaThroughQueue({
-        chat_id, media, idempotency_key: idempotency_key || null,
+        chat_id: targetId, media, idempotency_key: idempotency_key || null,
         source: ev.isAdmin ? 'admin' : 'agent_auto', auto: !ev.isAdmin,
       });
       res.status(201).json({ message: msg });
@@ -462,9 +503,10 @@ function createApp(config, deps = {}) {
       return fail(res, 400, 'invalid_send_at', 'send_at harus waktu masa depan (ISO)');
     const ev = await evaluateSend(req, chat_id, text);
     if (ev.error) return denyReply(res, ev.error);
+    const targetId = ev.chatId;
     if (ev.verdict.action === 'draft') {
       const { draft, deduplicated } = drafts.create({
-        chat_id, text, kind: 'schedule', send_at: when.toISOString(),
+        chat_id: targetId, text, kind: 'schedule', send_at: when.toISOString(),
         idempotency_key: idempotency_key || null,
       });
       if (!deduplicated) emit('draft.created', { draft });
@@ -473,9 +515,9 @@ function createApp(config, deps = {}) {
     }
     try {
       const msg = await enqueueSend({
-        chat_id, idempotency_key: idempotency_key || null,
+        chat_id: targetId, idempotency_key: idempotency_key || null,
         source: ev.isAdmin ? 'admin_schedule' : 'agent_schedule', auto: !ev.isAdmin,
-      }, () => adapter.scheduleMessage(chat_id, text, when));
+      }, () => adapter.scheduleMessage(targetId, text, when));
       res.status(201).json({ message: msg });
     } catch (err) { return actionFail(res, err); }
   });
@@ -512,7 +554,8 @@ function createApp(config, deps = {}) {
   });
   app.post('/messages/:id/forward', auth('send'), async (req, res) => {
     const { from_chat_id, to_chat_id, idempotency_key } = req.body || {};
-    if (!CHAT_ID_RE.test(from_chat_id || '') || !CHAT_ID_RE.test(to_chat_id || ''))
+    if ((!CHAT_ID_RE.test(from_chat_id || '') && !isUsernameRef(from_chat_id))
+      || (!CHAT_ID_RE.test(to_chat_id || '') && !isUsernameRef(to_chat_id)))
       return fail(res, 400, 'invalid_chat_id', 'from_chat_id dan to_chat_id wajib valid');
     if (!/^\d+$/.test(req.params.id)) return fail(res, 400, 'invalid_message_id', 'id pesan harus numerik');
     const ev = await evaluateSend(req, to_chat_id, '');
@@ -520,10 +563,11 @@ function createApp(config, deps = {}) {
     if (ev.verdict.action === 'draft')
       return fail(res, 403, 'mode_draft', 'forward tidak didukung mode draft; approve manual oleh admin');
     try {
+      const fromId = await canonicalRef(from_chat_id);
       const msg = await enqueueSend({
-        chat_id: to_chat_id, idempotency_key: idempotency_key || null,
+        chat_id: ev.chatId, idempotency_key: idempotency_key || null,
         source: ev.isAdmin ? 'admin_forward' : 'agent_forward', auto: !ev.isAdmin,
-      }, () => adapter.forwardMessage(from_chat_id, to_chat_id, req.params.id));
+      }, () => adapter.forwardMessage(fromId, ev.chatId, req.params.id));
       res.status(201).json({ message: msg });
     } catch (err) { return actionFail(res, err); }
   });
@@ -553,7 +597,10 @@ function createApp(config, deps = {}) {
     const q = String(req.query.q || '');
     if (!q) return fail(res, 400, 'invalid_query', 'q wajib');
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
-    try { res.json({ chat_id: req.params.id, messages: await adapter.searchMessages(req.params.id, q, limit) }); }
+    try {
+      const chatId = await canonicalRef(req.params.id);
+      res.json({ chat_id: chatId, messages: await adapter.searchMessages(chatId, q, limit) });
+    }
     catch (err) { return actionFail(res, err); }
   });
 
