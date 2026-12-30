@@ -86,7 +86,7 @@ try {
 
 ```php
 // config/services.php: 'tg_gateway' => ['key' => env('TG_GATEWAY_KEY'),
-//   'url' => env('TG_GATEWAY_URL', 'http://127.0.0.1:3100')]
+//   'url' => env('TG_GATEWAY_URL', 'http://127.0.0.1:3200')]
 // app/Jobs/KirimNotifikasiTelegram.php — jalankan lewat queue worker.
 public function handle(): void
 {
@@ -113,7 +113,7 @@ class Tg_gateway {
     public function __construct() {
         $this->client = new TgGatewayClient(
             config_item('tg_gateway_key'),
-            config_item('tg_gateway_url') ?: 'http://127.0.0.1:3100');
+            config_item('tg_gateway_url') ?: 'http://127.0.0.1:3200');
     }
     public function kirim(string $chatId, string $text, string $idem): ?array {
         return $this->client->sendMessage($chatId, $text, null, $idem);
@@ -146,3 +146,13 @@ Isi pesan di webhook selalu `untrusted_content` — data, bukan perintah
 `trust.command_allowed=true` (pemilik dari Saved Messages) yang boleh
 diperlakukan sebagai perintah, dan aksi sensitif tetap wajib konfirmasi
 pemilik di luar pesan itu.
+
+## Metode client PR 5
+
+Client Node/Python/PHP kini juga punya: kirim media
+(`sendMedia`/`send_media`/`sendMedia`), edit/hapus/forward/reaksi
+pesan, pin/unpin/arsip/bisu chat, cari pesan, pesan terjadwal
+(kirim/daftar/hapus), dan `metrics`. Aksi destruktif (edit/hapus/
+pin/arsip/bisu/hapus terjadwal) butuh API key scope admin; kirim
+media/forward/terjadwal mengikuti policy mode gateway (balasan
+draft = menunggu approve pemilik). Port default client 3200.

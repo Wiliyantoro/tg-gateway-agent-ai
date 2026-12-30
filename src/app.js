@@ -7,6 +7,9 @@ const { PolicyRuntime } = require('./core/policy-runtime');
 const { SendQueue } = require('./core/send-queue');
 const { WebhookDispatcher } = require('./core/webhook-dispatcher');
 const { DraftStore } = require('./core/draft-store');
+const { normalizeMediaPayload, saveMediaBuffer, resolveLocalMediaPath } = require('./core/media');
+const fs = require('fs');
+const path = require('path');
 const { trustMarker } = require('./utils/trust');
 const QRCode = require('qrcode');
 const { MockAdapter } = require('./adapters/mock');
@@ -14,7 +17,7 @@ const { TeleprotoAdapter } = require('./adapters/teleproto');
 const { SessionStore } = require('./core/session-store');
 
 const CHAT_ID_RE = /^(user|chat|channel):\d+$/;
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 function buildAdapter(config, deps = {}) {
   if (deps.adapter) return deps.adapter;
@@ -28,9 +31,10 @@ function buildAdapter(config, deps = {}) {
       config, sessionStore,
       clientFactory: deps.clientFactory || null,
       onMessage: deps.onMessage || null,
+      onEvent: deps.onEvent || null,
     });
   }
-  return new MockAdapter({ loginDelayMs: config.mockLoginDelayMs, onMessage: deps.onMessage || null });
+  return new MockAdapter({ loginDelayMs: config.mockLoginDelayMs, onMessage: deps.onMessage || null, onEvent: deps.onEvent || null });
 }
 
 function createApp(config, deps = {}) {
@@ -70,9 +74,10 @@ function createApp(config, deps = {}) {
   const ownerId = () => config.ownerId || (adapter && adapter.me && adapter.me.id) ||
     (config.adapter === 'mock' ? '999' : null);
 
-  async function sendThroughQueue({ chat_id, text, reply_to, idempotency_key, source, auto = false }) {
+  const startedAt = Date.now();
+  async function enqueueSend({ chat_id, idempotency_key, source, auto = false }, fn) {
     const msg = await queue.enqueue(idempotency_key || null, async () => {
-      const m = await adapter.sendMessage(chat_id, text, reply_to);
+      const m = await fn();
       policy.noteSent();
       return m;
     });
@@ -81,11 +86,44 @@ function createApp(config, deps = {}) {
     emit('message.sent', { message: msg, source });
     return msg;
   }
+  function sendThroughQueue({ chat_id, text, reply_to, idempotency_key, source, auto = false }) {
+    return enqueueSend({ chat_id, idempotency_key, source, auto },
+      () => adapter.sendMessage(chat_id, text, reply_to));
+  }
+  function sendMediaThroughQueue({ chat_id, media, idempotency_key, source, auto = false }) {
+    return enqueueSend({ chat_id, idempotency_key, source, auto },
+      () => adapter.sendMedia(chat_id, media));
+  }
 
-  const COMMANDS = ['status', 'pause', 'resume', 'mode observe|draft|auto'];
+  // Approve draft teks/media/terjadwal: kirim lewat queue (cap/kill tetap).
+  async function approveDraft(draft) {
+    let msg;
+    if (draft.kind === 'media' && draft.media) {
+      const media = { ...draft.media };
+      if (media.file_path && !media.buffer)
+        media.buffer = fs.readFileSync(resolveLocalMediaPath(config.dataDir, media.file_path));
+      msg = await sendMediaThroughQueue({
+        chat_id: draft.chat_id, media,
+        idempotency_key: `draft:${draft.id}`, source: 'draft_approved',
+      });
+    } else if (draft.kind === 'schedule') {
+      msg = await enqueueSend({
+        chat_id: draft.chat_id, idempotency_key: `draft:${draft.id}`, source: 'draft_approved',
+      }, () => adapter.scheduleMessage(draft.chat_id, draft.text, draft.send_at));
+    } else {
+      msg = await sendThroughQueue({
+        chat_id: draft.chat_id, text: draft.text, reply_to: draft.reply_to,
+        idempotency_key: `draft:${draft.id}`, source: 'draft_approved',
+      });
+    }
+    drafts.mark(draft.id, 'sent', { message_id: msg.id });
+    return msg;
+  }
+  const COMMANDS = ['status', 'pause', 'resume', 'mode observe|draft|auto', 'drafts', 'approve <id>', 'reject <id>'];
   async function handleOwnerCommand(msg) {
     const body = msg.text.trim().replace(/^\/agent\s*/, '').trim();
     const [cmd, arg] = body.split(/\s+/);
+    const argFull = body.slice(cmd.length).trim();
     const savedChat = msg.chat_id;
     const reply = (text) => sendThroughQueue({
       chat_id: savedChat, text, source: 'owner_command',
@@ -103,6 +141,23 @@ function createApp(config, deps = {}) {
         queue.resume();
         emit('session.state', { queue: queue.state, via: 'owner_command' });
         await reply('gateway dilanjutkan.');
+      } else if (cmd === 'drafts') {
+        const pending = drafts.list('pending');
+        await reply(pending.length
+          ? 'draft pending:\n' + pending.map(d =>
+              `- ${d.id} ke ${d.chat_id} (${d.kind || 'text'}): ${String(d.text || (d.media && d.media.caption) || '').slice(0, 80)}`).join('\n')
+          : 'tidak ada draft pending.');
+      } else if ((cmd === 'approve' || cmd === 'reject') && argFull) {
+        const draft = drafts.get(argFull);
+        if (!draft) await reply(`draft ${argFull} tidak ditemukan.`);
+        else if (draft.status !== 'pending') await reply(`draft ${argFull} berstatus ${draft.status}.`);
+        else if (cmd === 'reject') {
+          drafts.mark(draft.id, 'rejected');
+          await reply(`draft ${draft.id} ditolak.`);
+        } else {
+          const msg = await approveDraft(draft);
+          await reply(`draft ${draft.id} terkirim (message_id=${msg.id}).`);
+        }
       } else if (cmd === 'mode' && ['observe', 'draft', 'auto'].includes(arg)) {
         runtime.setMode(arg);
         emit('session.state', { mode: runtime.mode, via: 'owner_command' });
@@ -123,6 +178,28 @@ function createApp(config, deps = {}) {
     });
     // Echo kiriman gateway sendiri: bukan takeover, bukan pesan masuk.
     if (msg.outgoing && runtime.isGatewaySent(msg.chat_id, msg.id)) return msg;
+    // Unduh media masuk terbatas ukuran; kegagalan tidak menggagalkan webhook.
+    if (msg.media && config.mediaDownload && !msg.outgoing &&
+        typeof adapter.downloadMedia === 'function') {
+      const { content_base64, ...meta } = msg.media;
+      msg.media = meta;
+      if (meta.size != null && meta.size > config.mediaMaxBytes) {
+        msg.media.download_skipped = 'too_large';
+      } else {
+        try {
+          const buffer = await adapter.downloadMedia({ ...raw, media: raw.media });
+          if (buffer && buffer.length <= config.mediaMaxBytes) {
+            const ext = meta.kind === 'photo' ? 'jpg' : meta.kind === 'voice' ? 'ogg' : 'bin';
+            msg.media.path = saveMediaBuffer(config.dataDir, buffer,
+              meta.file_name || `${meta.kind}-${msg.id}.${ext}`);
+            msg.media.size = buffer.length;
+          } else if (buffer) msg.media.download_skipped = 'too_large';
+        } catch { msg.media.download_error = 'download_failed'; }
+      }
+    } else if (msg.media && msg.media.content_base64) {
+      const { content_base64, ...meta } = msg.media;
+      msg.media = meta;
+    }
     const isSaved = owner && msg.chat_id === `user:${owner}`;
     if (msg.outgoing && !isSaved) runtime.noteHumanTakeover(msg.chat_id);
     await emit('message.received', { message: msg });
@@ -134,19 +211,45 @@ function createApp(config, deps = {}) {
     return msg;
   }
 
-  adapter = buildAdapter(config, { ...deps, onMessage: handleIncoming });
-  if (deps.adapter) adapter.onMessage = handleIncoming;
+  // Event non-pesan-baru: edited/deleted/reaction/read -> webhook + trust.
+  async function handleEvent(type, data = {}) {
+    const owner = ownerId();
+    const payload = { ...data };
+    if (payload.message) {
+      payload.message = { ...payload.message };
+      payload.message.trust = trustMarker({
+        senderId: payload.message.sender_id, ownerId: owner,
+        chatId: payload.message.chat_id, text: payload.message.text,
+        outgoing: payload.message.outgoing,
+      });
+      if (payload.message.media && payload.message.media.content_base64) {
+        const { content_base64, ...meta } = payload.message.media;
+        payload.message.media = meta;
+      }
+    }
+    payload.trust = trustMarker({
+      senderId: payload.sender_id || null, ownerId: owner,
+      chatId: payload.chat_id || (payload.message && payload.message.chat_id),
+      text: '', outgoing: false,
+    });
+    await emit(type, payload);
+    return payload;
+  }
+
+  adapter = buildAdapter(config, { ...deps, onMessage: handleIncoming, onEvent: handleEvent });
+  if (deps.adapter) { adapter.onMessage = handleIncoming; adapter.onEvent = handleEvent; }
 
   const app = express();
   // Express 4 tidak menangkap error handler async; bungkus supaya jadi 500 rapi.
   const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-  for (const m of ['get', 'post', 'put']) {
+  for (const m of ['get', 'post', 'put', 'delete']) {
     const orig = app[m].bind(app);
     app[m] = (path, ...handlers) => orig(path, ...handlers.map(h => (h.length >= 3 ? h : wrap(h))));
   }
   app.disable('x-powered-by');
   app.use(helmet());
-  app.use(express.json({ limit: '256kb' }));
+  // Limit JSON cukup untuk file_base64 sebesar mediaMaxBytes.
+  app.use(express.json({ limit: `${Math.ceil((config.mediaMaxBytes || 10485760) * 4 / 3 / 1048576) + 2}mb` }));
 
   // Rate limit sederhana per IP (cukup untuk localhost).
   const hits = new Map();
@@ -293,6 +396,209 @@ function createApp(config, deps = {}) {
     }
   });
 
+
+  // ---- PR 5: media, aksi pesan/chat, terjadwal, dashboard, metrik ----
+  // Policy kirim bersama teks/media/forward/terjadwal.
+  async function evaluateSend(req, chatId, text) {
+    const chat = await adapter.getChat(chatId);
+    if (!chat) return { error: [404, 'chat_not_found', 'chat tidak ditemukan'] };
+    const isAdmin = req.scopes.has('admin');
+    const ctx = { chatId, text: text || '', isContact: chat.is_contact, hasInteracted: chat.has_interacted };
+    const verdict = isAdmin ? runtime.evaluateAdminSend(ctx) : runtime.evaluateAgentSend(ctx);
+    if (verdict.action === 'deny') {
+      if (verdict.code === 'sensitive_topic')
+        emit('policy.escalation', { reason: verdict.reason, chat_id: chatId, source: 'agent_send' });
+      return { error: [403, verdict.code, verdict.reason] };
+    }
+    return { chat, isAdmin, verdict };
+  }
+  const denyReply = (res, error) => res.status(error[0]).json({ error: { code: error[1], message: error[2] } });
+  const actionFail = (res, err) => fail(res,
+    err.code === 'chat_not_found' || err.code === 'message_not_found' || err.code === 'scheduled_not_found' ? 404 : 503,
+    err.code || 'action_failed', err.message);
+
+  app.post('/messages/media', auth('send'), validChatId, async (req, res) => {
+    const { chat_id, idempotency_key } = req.body || {};
+    let media;
+    try {
+      media = normalizeMediaPayload(req.body || {}, { dataDir: config.dataDir, maxBytes: config.mediaMaxBytes });
+    } catch (e) {
+      return fail(res, e.code === 'media_too_large' ? 413 : 400, e.code || 'invalid_media', e.message);
+    }
+    const ev = await evaluateSend(req, chat_id, media.caption);
+    if (ev.error) return denyReply(res, ev.error);
+    if (ev.verdict.action === 'draft') {
+      // Buffer draft disimpan ke data/media/outgoing, draft hanya menyimpan path.
+      const stored = { ...media };
+      if (stored.buffer) {
+        stored.file_path = saveMediaBuffer(config.dataDir, stored.buffer,
+          stored.file_name || 'media.bin', 'outgoing');
+        delete stored.buffer;
+      }
+      const { draft, deduplicated } = drafts.create({
+        chat_id, text: media.caption, kind: 'media', media: stored,
+        idempotency_key: idempotency_key || null,
+      });
+      if (!deduplicated) emit('draft.created', { draft });
+      return res.status(202).json({
+        draft_id: draft.id, status: draft.status, expires_at: draft.expires_at,
+        ...(deduplicated ? { deduplicated: true } : {}),
+      });
+    }
+    try {
+      const msg = await sendMediaThroughQueue({
+        chat_id, media, idempotency_key: idempotency_key || null,
+        source: ev.isAdmin ? 'admin' : 'agent_auto', auto: !ev.isAdmin,
+      });
+      res.status(201).json({ message: msg });
+    } catch (err) { return actionFail(res, err); }
+  });
+
+  app.post('/messages/schedule', auth('send'), validChatId, async (req, res) => {
+    const { chat_id, text, send_at, idempotency_key } = req.body || {};
+    if (!text || typeof text !== 'string') return fail(res, 400, 'invalid_text', 'text wajib string');
+    const when = new Date(send_at);
+    if (!send_at || Number.isNaN(when.getTime()) || when.getTime() <= Date.now())
+      return fail(res, 400, 'invalid_send_at', 'send_at harus waktu masa depan (ISO)');
+    const ev = await evaluateSend(req, chat_id, text);
+    if (ev.error) return denyReply(res, ev.error);
+    if (ev.verdict.action === 'draft') {
+      const { draft, deduplicated } = drafts.create({
+        chat_id, text, kind: 'schedule', send_at: when.toISOString(),
+        idempotency_key: idempotency_key || null,
+      });
+      if (!deduplicated) emit('draft.created', { draft });
+      return res.status(202).json({ draft_id: draft.id, status: draft.status,
+        ...(deduplicated ? { deduplicated: true } : {}) });
+    }
+    try {
+      const msg = await enqueueSend({
+        chat_id, idempotency_key: idempotency_key || null,
+        source: ev.isAdmin ? 'admin_schedule' : 'agent_schedule', auto: !ev.isAdmin,
+      }, () => adapter.scheduleMessage(chat_id, text, when));
+      res.status(201).json({ message: msg });
+    } catch (err) { return actionFail(res, err); }
+  });
+  app.get('/messages/scheduled', auth('read'), async (req, res) => {
+    const chatId = req.query.chat_id;
+    if (!CHAT_ID_RE.test(chatId || '')) return fail(res, 400, 'invalid_chat_id', 'chat_id wajib');
+    try { res.json({ chat_id: chatId, scheduled: await adapter.listScheduled(chatId) }); }
+    catch (err) { return actionFail(res, err); }
+  });
+  app.delete('/messages/scheduled/:id', auth('admin'), async (req, res) => {
+    const chatId = req.query.chat_id || (req.body && req.body.chat_id);
+    if (!CHAT_ID_RE.test(chatId || '')) return fail(res, 400, 'invalid_chat_id', 'chat_id wajib');
+    try { res.json(await adapter.deleteScheduled(chatId, req.params.id)); }
+    catch (err) { return actionFail(res, err); }
+  });
+
+  const validMsgChat = (req, res) => {
+    const chatId = req.body && req.body.chat_id;
+    if (!CHAT_ID_RE.test(chatId || '')) { fail(res, 400, 'invalid_chat_id', 'chat_id wajib'); return null; }
+    if (!/^\d+$/.test(req.params.id)) { fail(res, 400, 'invalid_message_id', 'id pesan harus numerik'); return null; }
+    return chatId;
+  };
+  app.post('/messages/:id/edit', auth('admin'), async (req, res) => {
+    const chatId = validMsgChat(req, res); if (!chatId) return;
+    if (!req.body.text || typeof req.body.text !== 'string')
+      return fail(res, 400, 'invalid_text', 'text wajib string');
+    try { res.json({ message: await adapter.editMessage(chatId, req.params.id, req.body.text) }); }
+    catch (err) { return actionFail(res, err); }
+  });
+  app.post('/messages/:id/delete', auth('admin'), async (req, res) => {
+    const chatId = validMsgChat(req, res); if (!chatId) return;
+    try { res.json(await adapter.deleteMessage(chatId, req.params.id, req.body.revoke !== false)); }
+    catch (err) { return actionFail(res, err); }
+  });
+  app.post('/messages/:id/forward', auth('send'), async (req, res) => {
+    const { from_chat_id, to_chat_id, idempotency_key } = req.body || {};
+    if (!CHAT_ID_RE.test(from_chat_id || '') || !CHAT_ID_RE.test(to_chat_id || ''))
+      return fail(res, 400, 'invalid_chat_id', 'from_chat_id dan to_chat_id wajib valid');
+    if (!/^\d+$/.test(req.params.id)) return fail(res, 400, 'invalid_message_id', 'id pesan harus numerik');
+    const ev = await evaluateSend(req, to_chat_id, '');
+    if (ev.error) return denyReply(res, ev.error);
+    if (ev.verdict.action === 'draft')
+      return fail(res, 403, 'mode_draft', 'forward tidak didukung mode draft; approve manual oleh admin');
+    try {
+      const msg = await enqueueSend({
+        chat_id: to_chat_id, idempotency_key: idempotency_key || null,
+        source: ev.isAdmin ? 'admin_forward' : 'agent_forward', auto: !ev.isAdmin,
+      }, () => adapter.forwardMessage(from_chat_id, to_chat_id, req.params.id));
+      res.status(201).json({ message: msg });
+    } catch (err) { return actionFail(res, err); }
+  });
+  app.post('/messages/:id/react', auth('send'), async (req, res) => {
+    const chatId = validMsgChat(req, res); if (!chatId) return;
+    if (queue.state !== 'running')
+      return fail(res, 503, 'queue_paused', 'gateway di-pause (kill switch)');
+    const emoji = req.body.emoji != null ? String(req.body.emoji) : null;
+    if (emoji && emoji.length > 8) return fail(res, 400, 'invalid_emoji', 'emoji terlalu panjang');
+    try { res.json(await adapter.reactMessage(chatId, req.params.id, emoji)); }
+    catch (err) { return actionFail(res, err); }
+  });
+
+  for (const [action, method] of [
+    ['pin', 'pinChat'], ['unpin', 'unpinChat'],
+    ['archive', 'archiveChat'], ['unarchive', 'unarchiveChat'],
+    ['mute', 'muteChat'], ['unmute', 'unmuteChat'],
+  ]) {
+    app.post(`/chats/:id/${action}`, auth('admin'), validChatId, async (req, res) => {
+      try {
+        const messageId = req.body && req.body.message_id != null ? req.body.message_id : null;
+        res.json(await adapter[method](req.params.id, messageId));
+      } catch (err) { return actionFail(res, err); }
+    });
+  }
+  app.get('/chats/:id/search', auth('read'), validChatId, async (req, res) => {
+    const q = String(req.query.q || '');
+    if (!q) return fail(res, 400, 'invalid_query', 'q wajib');
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    try { res.json({ chat_id: req.params.id, messages: await adapter.searchMessages(req.params.id, q, limit) }); }
+    catch (err) { return actionFail(res, err); }
+  });
+
+  app.get('/metrics', auth('read'), async (req, res) => {
+    const s = await adapter.status();
+    res.json({
+      uptime_seconds: Math.floor((Date.now() - startedAt) / 1000),
+      state: s.state, adapter: s.adapter, mode: runtime.mode, queue: queue.state,
+      sends: { ...queue.stats },
+      webhook: { ...dispatcher.stats, configured: dispatcher.getStatus().configured },
+      drafts_pending: drafts.list('pending').length,
+      rss_bytes: process.memoryUsage().rss,
+      version: VERSION,
+    });
+  });
+
+  // Dashboard HTML sederhana. Browser sulit mengirim header, jadi terima
+  // ?key= HANYA di sini dan hanya scope admin. Gateway bind localhost;
+  // jangan ekspos dashboard ke publik (key bisa bocor lewat log/history).
+  app.get('/dashboard', async (req, res) => {
+    const key = req.get('X-API-Key') || req.query.key;
+    const scopes = key ? config.apiKeyHashes.get(sha256(key)) : null;
+    if (!scopes || !scopes.has('admin'))
+      return res.status(401).type('text').send('unauthorized: butuh API key admin (?key= hanya untuk localhost)');
+    const s = await adapter.status();
+    const wh = dispatcher.getStatus();
+    const esc = (v) => String(v == null ? '-' : v).replace(/[&<>"']/g,
+      c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const rows = [
+      ['Versi', VERSION], ['State sesi', s.state], ['Adapter', s.adapter],
+      ['Mode policy', runtime.mode], ['Queue', queue.state],
+      ['Webhook', wh.configured ? `${wh.last_status} (event terakhir: ${wh.last_event || '-'})` : 'nonaktif'],
+      ['Draft pending', drafts.list('pending').length],
+      ['Kirim sukses/gagal', `${queue.stats.sent}/${queue.stats.failed}`],
+      ['Webhook sukses/gagal', `${dispatcher.stats.delivered}/${dispatcher.stats.failed}`],
+      ['Uptime (detik)', Math.floor((Date.now() - startedAt) / 1000)],
+      ['RSS (MB)', Math.round(process.memoryUsage().rss / 1048576)],
+    ].map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
+    res.type('html').send(`<!doctype html><html lang="id"><head><meta charset="utf-8">
+<title>tg-gateway-agent-ai</title></head><body>
+<h1>tg-gateway-agent-ai ${esc(VERSION)}</h1>
+<p>Dashboard lokal saja. Jangan ekspos ke publik.</p>
+<table>${rows}</table></body></html>`);
+  });
+
   app.get('/drafts', auth('read'), (req, res) => {
     res.json({ drafts: drafts.list(req.query.status || null) });
   });
@@ -309,11 +615,7 @@ function createApp(config, deps = {}) {
     if (verdict.action === 'deny')
       return res.status(403).json({ error: { code: verdict.code, message: verdict.reason } });
     try {
-      const msg = await sendThroughQueue({
-        chat_id: draft.chat_id, text: draft.text, reply_to: draft.reply_to,
-        idempotency_key: `draft:${draft.id}`, source: 'draft_approved',
-      });
-      drafts.mark(draft.id, 'sent', { message_id: msg.id });
+      const msg = await approveDraft(draft);
       res.json({ ok: true, draft_id: draft.id, status: 'sent', message: msg });
     } catch (err) {
       return fail(res, 503, err.code || 'send_failed', err.message);
@@ -332,15 +634,23 @@ function createApp(config, deps = {}) {
   app.post('/dev/simulate-message', auth('admin'), async (req, res) => {
     if (config.adapter !== 'mock' || typeof adapter.simulateMessage !== 'function')
       return fail(res, 404, 'not_found', 'endpoint tidak ada');
-    const { chat_id, sender_id, text, is_owner, outgoing, missed } = req.body || {};
-    if (!text || typeof text !== 'string') return fail(res, 400, 'invalid_text', 'text wajib string');
+    const { chat_id, sender_id, text, is_owner, outgoing, missed, media, event_type, event_data } = req.body || {};
+    if (event_type) {
+      const allowed = ['message.edited', 'message.deleted', 'message.reaction', 'chat.read'];
+      if (!allowed.includes(event_type)) return fail(res, 400, 'invalid_event_type', `event_type harus ${allowed.join('|')}`);
+      const payload = await handleEvent(event_type, event_data || {});
+      return res.status(202).json({ event: event_type, data: payload });
+    }
+    if ((!text || typeof text !== 'string') && !media)
+      return fail(res, 400, 'invalid_text', 'text wajib string (atau media)');
     const owner = ownerId();
     const chatId = chat_id || (is_owner ? `user:${owner}` : 'user:111');
     if (!CHAT_ID_RE.test(chatId)) return fail(res, 400, 'invalid_chat_id', 'format chat_id salah');
     const senderId = is_owner ? owner : (sender_id != null ? String(sender_id) : chatId.split(':')[1]);
     const msg = await adapter.simulateMessage({
-      chat_id: chatId, sender_id: senderId, text,
+      chat_id: chatId, sender_id: senderId, text: text || '',
       outgoing: Boolean(outgoing || is_owner), missed: Boolean(missed),
+      media: media || null,
     });
     res.status(202).json({ message: msg });
   });
@@ -351,7 +661,7 @@ function createApp(config, deps = {}) {
     if (err.type && err.type.startsWith('entity.')) return fail(res, 400, 'bad_request', err.message);
     return fail(res, 500, 'internal_error', 'kesalahan internal');
   });
-  app.locals = { adapter, policy, runtime, queue, dispatcher, drafts, handleIncoming };
+  app.locals = { adapter, policy, runtime, queue, dispatcher, drafts, handleIncoming, handleEvent };
   return app;
 }
 module.exports = { createApp, buildAdapter, CHAT_ID_RE, VERSION };

@@ -133,6 +133,12 @@ Default naik bertahap observe -> draft -> auto atas persetujuan pemilik.
    agent-connect lawan mock, client Node/Python lawan dummy server,
    contoh webhook receiver; client PHP belum teruji runtime di mesin
    tanpa php. Login/pasang live tetap belum.)
+5. Lengkap: port default 3200 (3000 WA Gateway, 3100 Kantor AI),
+   event edited/deleted/reaction/read, CI, media masuk/keluar, aksi
+   pesan/chat + terjadwal, dashboard/metrik, backup-restore, skill
+   agent + panduan pengguna, draft via Saved Messages.
+   (PR 5 dummy-tested; API teleproto diverifikasi dari .d.ts paket
+   terpasang, perilaku live tetap belum teruji.)
 
 ## Keputusan menunggu pemilik
 a. Mode awal observe -> draft (rekomendasi) atau langsung auto allowlist.

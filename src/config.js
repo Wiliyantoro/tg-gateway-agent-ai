@@ -29,7 +29,8 @@ function loadConfig(env = process.env) {
   telegram.configured = Boolean(telegram.apiId && telegram.apiHash && telegram.sessionKey);
   return {
     host: env.TG_HOST || '127.0.0.1',
-    port: intEnv(env, 'TG_PORT', 3100),
+    // Port default 3200: 3000 dipakai WA Gateway, 3200 relay Kantor AI di Armbian pemilik.
+    port: intEnv(env, 'TG_PORT', 3200),
     mode,
     adapter,
     telegram,
@@ -50,6 +51,8 @@ function loadConfig(env = process.env) {
     autoCooldownMs: intEnv(env, 'TG_AUTO_COOLDOWN_MS', 60 * 1000),
     autoMaxPerChatHour: intEnv(env, 'TG_AUTO_MAX_PER_CHAT_HOUR', 10),
     draftTtlMs: intEnv(env, 'TG_DRAFT_TTL_MS', 24 * 3600 * 1000),
+    mediaDownload: env.TG_MEDIA_DOWNLOAD !== '0',
+    mediaMaxBytes: intEnv(env, 'TG_MEDIA_MAX_BYTES', 10 * 1024 * 1024),
     webhook: {
       url: env.TG_WEBHOOK_URL || null,
       secret: env.TG_WEBHOOK_SECRET || null,
