@@ -7,7 +7,8 @@ di mesin, dan scan QR sekali. Sisanya agent.
 ## Arsitektur ringkas
 
 Satu proses Node headless (tanpa GUI/browser) di Armbian, bind
-`127.0.0.1:3100` saja. Login sebagai akun pemilik lewat MTProto
+`127.0.0.1:3200` saja (port 3200 dipilih karena 3000 dipakai
+WA Gateway dan 3100 relay Kantor AI di Armbian pemilik). Login sebagai akun pemilik lewat MTProto
 (teleproto, bukan Bot API). Agent berkomunikasi dua arah:
 
 - **REST API** localhost + header `X-API-Key` berscope read/send/admin.
@@ -49,7 +50,7 @@ cp .env.example .env && chmod 600 .env
 
 Isi `.env` di mesin itu (pemilik/agent lokal, bukan lewat chat):
 
-- `TG_ADAPTER=teleproto`, `TG_HOST=127.0.0.1`, `TG_PORT=3100`,
+- `TG_ADAPTER=teleproto`, `TG_HOST=127.0.0.1`, `TG_PORT=3200`,
   `TG_MODE=observe`, `TG_DATA_DIR=./data`.
 - `TG_API_ID`/`TG_API_HASH`: pemilik buat di https://my.telegram.org →
   API development tools (judul aplikasi tidak boleh mengandung kata
@@ -96,7 +97,7 @@ WantedBy=multi-user.target
 Sesuaikan user/path; `.env` milik user service, mode 600. Gateway hanya
 bind localhost — jangan buka port publik, jangan reverse-proxy ke
 internet. `systemctl enable --now tg-gateway`, lalu
-`curl -s http://127.0.0.1:3100/health`.
+`curl -s http://127.0.0.1:3200/health`.
 
 ### Login QR (pemilik scan sekali)
 
@@ -118,10 +119,10 @@ scan + ketik password di prompt tersembunyi, lalu nyalakan service lagi.
 ### Verifikasi setelah connected
 
 ```bash
-curl -s http://127.0.0.1:3100/health
-curl -s -H "X-API-Key: $KEY" http://127.0.0.1:3100/session/status
-curl -s -H "X-API-Key: $KEY" http://127.0.0.1:3100/policy
-curl -s -H "X-API-Key: $KEY" http://127.0.0.1:3100/webhook/status
+curl -s http://127.0.0.1:3200/health
+curl -s -H "X-API-Key: $KEY" http://127.0.0.1:3200/session/status
+curl -s -H "X-API-Key: $KEY" http://127.0.0.1:3200/policy
+curl -s -H "X-API-Key: $KEY" http://127.0.0.1:3200/webhook/status
 ```
 
 Pastikan `state=connected`, `mode=observe`, webhook terkonfigurasi.
@@ -136,11 +137,11 @@ Atas persetujuan pemilik saja, lewat API (persist) atau perintah
 
 ```bash
 curl -s -X PUT -H "X-API-Key: $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"mode":"draft"}' http://127.0.0.1:3100/policy
+  -d '{"mode":"draft"}' http://127.0.0.1:3200/policy
 # auto: wajib allowlist + jam aktif dari pemilik
 curl -s -X PUT -H "X-API-Key: $ADMIN" -H 'Content-Type: application/json' \
   -d '{"mode":"auto","allowlist":["user:111"],"active_hours":"07:00-22:00"}' \
-  http://127.0.0.1:3100/policy
+  http://127.0.0.1:3200/policy
 ```
 
 Kill switch kapan pun: `POST /session/pause` (admin) atau `/agent pause`
@@ -168,3 +169,27 @@ dari Saved Messages.
 | RAM naik | Target idle <150 MB, `MemoryMax=256M` pengaman. Cek `systemctl status`/`ps`; restart di jam sepi, laporkan angka sebelum-sesudah. |
 | `STATUS=unreachable` dari helper | Service mati/port salah. Cek journal `journalctl -u tg-gateway`. |
 | `STATUS=timeout` | QR belum discan. Jalankan helper lagi untuk QR baru. |
+
+## Dashboard, metrik, backup (PR 5)
+
+- `GET /metrics` (scope read): uptime, state, mode, kirim
+  sukses/gagal, webhook sukses/gagal/antrean, draft pending, RSS.
+- `GET /dashboard` (scope admin): halaman status sederhana tanpa
+  secret/isi pesan. Browser sulit mengirim header, jadi dashboard
+  menerima `?key=<admin>` — **hanya untuk localhost**, jangan ekspos
+  ke publik/tunnel (key bisa bocor lewat history/log).
+- Backup: `npm run backup` membuat folder bertanggal mode 700 berisi
+  `session.enc`, `policy.json`, `drafts.json` (+ `agent-keys.json`
+  bila ada) dan `manifest.json` checksum SHA-256. Tambah `-- --media`
+  untuk ikut menyalin `data/media`. Backup berisi kredensial sesi:
+  simpan lokal saja, jangan kirim ke mana pun; `TG_SESSION_KEY`
+  disimpan terpisah dari backup.
+- Restore: matikan gateway dulu, lalu
+  `npm run restore -- <folder-backup>`; checksum diverifikasi dan
+  restore menolak menimpa file yang ada tanpa `--force`.
+- Media masuk diunduh ke `data/media` (600) bila
+  `TG_MEDIA_DOWNLOAD=1` dan <= `TG_MEDIA_MAX_BYTES`; pantau disk
+  Armbian dan bersihkan berkala. Draft media keluar ada di
+  `data/media/outgoing`.
+- Draft bisa di-approve pemilik dari Saved Messages:
+  `/agent drafts`, `/agent approve <id>`, `/agent reject <id>`.

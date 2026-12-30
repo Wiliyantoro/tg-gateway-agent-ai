@@ -20,7 +20,7 @@ final class TgGatewayClient
 
     public function __construct(
         private readonly string $apiKey,
-        string $baseUrl = 'http://127.0.0.1:3100',
+        string $baseUrl = 'http://127.0.0.1:3200',
         private readonly int $timeoutSec = 15,
     ) {
         if ($apiKey === '') {
@@ -110,6 +110,110 @@ final class TgGatewayClient
     public function rejectDraft(string $draftId): ?array
     {
         return $this->request('POST', '/drafts/' . rawurlencode($draftId) . '/reject');
+    }
+
+    /** $media: kind/caption/file_base64|file_path/file_name/mime/
+     *  latitude/longitude/question/options. Balasan draft = mode draft. */
+    public function sendMedia(string $chatId, array $media, ?string $idempotencyKey = null): ?array
+    {
+        $body = array_merge(['chat_id' => $chatId], $media);
+        if ($idempotencyKey !== null) {
+            $body['idempotency_key'] = $idempotencyKey;
+        }
+        return $this->request('POST', '/messages/media', $body);
+    }
+
+    public function editMessage(string $chatId, int $messageId, string $text): ?array
+    {
+        return $this->request('POST', "/messages/{$messageId}/edit", ['chat_id' => $chatId, 'text' => $text]);
+    }
+
+    public function deleteMessage(string $chatId, int $messageId, bool $revoke = true): ?array
+    {
+        return $this->request('POST', "/messages/{$messageId}/delete", ['chat_id' => $chatId, 'revoke' => $revoke]);
+    }
+
+    public function forwardMessage(string $fromChatId, string $toChatId, int $messageId, ?string $idempotencyKey = null): ?array
+    {
+        $body = ['from_chat_id' => $fromChatId, 'to_chat_id' => $toChatId];
+        if ($idempotencyKey !== null) {
+            $body['idempotency_key'] = $idempotencyKey;
+        }
+        return $this->request('POST', "/messages/{$messageId}/forward", $body);
+    }
+
+    public function reactMessage(string $chatId, int $messageId, ?string $emoji): ?array
+    {
+        return $this->request('POST', "/messages/{$messageId}/react", ['chat_id' => $chatId, 'emoji' => $emoji]);
+    }
+
+    public function chatAction(string $chatId, string $action, ?int $messageId = null): ?array
+    {
+        return $this->request(
+            'POST',
+            '/chats/' . rawurlencode($chatId) . '/' . $action,
+            $messageId !== null ? ['message_id' => $messageId] : [],
+        );
+    }
+
+    public function pinChat(string $chatId, ?int $messageId = null): ?array
+    {
+        return $this->chatAction($chatId, 'pin', $messageId);
+    }
+
+    public function unpinChat(string $chatId, ?int $messageId = null): ?array
+    {
+        return $this->chatAction($chatId, 'unpin', $messageId);
+    }
+
+    public function archiveChat(string $chatId): ?array
+    {
+        return $this->chatAction($chatId, 'archive');
+    }
+
+    public function unarchiveChat(string $chatId): ?array
+    {
+        return $this->chatAction($chatId, 'unarchive');
+    }
+
+    public function muteChat(string $chatId): ?array
+    {
+        return $this->chatAction($chatId, 'mute');
+    }
+
+    public function unmuteChat(string $chatId): ?array
+    {
+        return $this->chatAction($chatId, 'unmute');
+    }
+
+    public function searchMessages(string $chatId, string $query, int $limit = 50): ?array
+    {
+        return $this->request('GET', '/chats/' . rawurlencode($chatId)
+            . '/search?q=' . rawurlencode($query) . '&limit=' . $limit);
+    }
+
+    public function scheduleMessage(string $chatId, string $text, string $sendAt, ?string $idempotencyKey = null): ?array
+    {
+        $body = ['chat_id' => $chatId, 'text' => $text, 'send_at' => $sendAt];
+        if ($idempotencyKey !== null) {
+            $body['idempotency_key'] = $idempotencyKey;
+        }
+        return $this->request('POST', '/messages/schedule', $body);
+    }
+
+    public function listScheduled(string $chatId): ?array
+    {
+        return $this->request('GET', '/messages/scheduled?chat_id=' . rawurlencode($chatId));
+    }
+
+    public function deleteScheduled(string $chatId, int $messageId): ?array
+    {
+        return $this->request('DELETE', "/messages/scheduled/{$messageId}?chat_id=" . rawurlencode($chatId));
+    }
+
+    public function metrics(): ?array
+    {
+        return $this->request('GET', '/metrics');
     }
 
     public function getPolicy(): ?array

@@ -13,7 +13,7 @@ class TgGatewayError extends Error {
 }
 
 class TgGatewayClient {
-  constructor({ baseUrl = 'http://127.0.0.1:3100', apiKey, fetchImpl } = {}) {
+  constructor({ baseUrl = 'http://127.0.0.1:3200', apiKey, fetchImpl } = {}) {
     if (!apiKey) throw new Error('apiKey wajib');
     this.baseUrl = String(baseUrl).replace(/\/$/, '');
     this.apiKey = apiKey;
@@ -60,6 +60,57 @@ class TgGatewayClient {
   }
   approveDraft(draftId) { return this.request('POST', `/drafts/${encodeURIComponent(draftId)}/approve`); }
   rejectDraft(draftId) { return this.request('POST', `/drafts/${encodeURIComponent(draftId)}/reject`); }
+  // media: {kind, caption, file_base64|file_path, file_name, mime,
+  // latitude, longitude, question, options}. Balasan 202 = draft.
+  sendMedia(chatId, media, { idempotencyKey = null } = {}) {
+    return this.request('POST', '/messages/media', {
+      chat_id: chatId, ...media,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+    });
+  }
+  editMessage(chatId, messageId, text) {
+    return this.request('POST', `/messages/${messageId}/edit`, { chat_id: chatId, text });
+  }
+  deleteMessage(chatId, messageId, revoke = true) {
+    return this.request('POST', `/messages/${messageId}/delete`, { chat_id: chatId, revoke });
+  }
+  forwardMessage(fromChatId, toChatId, messageId, { idempotencyKey = null } = {}) {
+    return this.request('POST', `/messages/${messageId}/forward`, {
+      from_chat_id: fromChatId, to_chat_id: toChatId,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+    });
+  }
+  reactMessage(chatId, messageId, emoji) {
+    return this.request('POST', `/messages/${messageId}/react`, { chat_id: chatId, emoji });
+  }
+  chatAction(chatId, action, messageId = null) {
+    return this.request('POST', `/chats/${encodeURIComponent(chatId)}/${action}`,
+      messageId != null ? { message_id: messageId } : {});
+  }
+  pinChat(chatId, messageId = null) { return this.chatAction(chatId, 'pin', messageId); }
+  unpinChat(chatId, messageId = null) { return this.chatAction(chatId, 'unpin', messageId); }
+  archiveChat(chatId) { return this.chatAction(chatId, 'archive'); }
+  unarchiveChat(chatId) { return this.chatAction(chatId, 'unarchive'); }
+  muteChat(chatId) { return this.chatAction(chatId, 'mute'); }
+  unmuteChat(chatId) { return this.chatAction(chatId, 'unmute'); }
+  searchMessages(chatId, query, limit = 50) {
+    return this.request('GET',
+      `/chats/${encodeURIComponent(chatId)}/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+  }
+  scheduleMessage(chatId, text, sendAt, { idempotencyKey = null } = {}) {
+    return this.request('POST', '/messages/schedule', {
+      chat_id: chatId, text, send_at: sendAt,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+    });
+  }
+  listScheduled(chatId) {
+    return this.request('GET', `/messages/scheduled?chat_id=${encodeURIComponent(chatId)}`);
+  }
+  deleteScheduled(chatId, messageId) {
+    return this.request('DELETE',
+      `/messages/scheduled/${messageId}?chat_id=${encodeURIComponent(chatId)}`);
+  }
+  metrics() { return this.request('GET', '/metrics'); }
   getPolicy() { return this.request('GET', '/policy'); }
   updatePolicy({ mode, allowlist, activeHours } = {}) {
     return this.request('PUT', '/policy', {

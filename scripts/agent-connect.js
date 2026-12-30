@@ -4,7 +4,7 @@
 // Pola sama whatsapp-gateway-agent-ai: agent menjalankan, pemilik scan QR.
 //
 // Env:
-//   TG_GATEWAY_URL   default http://127.0.0.1:3100
+//   TG_GATEWAY_URL   default http://127.0.0.1:3200
 //   TG_ADMIN_KEY     API key scope admin. Bila kosong, dibaca dari file
 //                    data/agent-keys.json {"admin_key":"..."} mode 0600
 //                    (path bisa diganti TG_AGENT_KEYS_FILE). Gateway ini
@@ -53,7 +53,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const base = (process.env.TG_GATEWAY_URL || 'http://127.0.0.1:3100').replace(/\/$/, '');
+  const base = (process.env.TG_GATEWAY_URL || 'http://127.0.0.1:3200').replace(/\/$/, '');
   const key = loadAdminKey();
   if (!key) {
     console.log('STATUS=no_admin_key');

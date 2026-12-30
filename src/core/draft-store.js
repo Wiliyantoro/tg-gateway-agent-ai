@@ -42,7 +42,7 @@ class DraftStore {
     }
     if (changed) this.persist();
   }
-  create({ chat_id, text, reply_to = null, idempotency_key = null }) {
+  create({ chat_id, text = '', reply_to = null, idempotency_key = null, kind = 'text', media = null, send_at = null }) {
     this._expire();
     if (idempotency_key && this.byIdempotency.has(idempotency_key)) {
       const existing = this.drafts.get(this.byIdempotency.get(idempotency_key));
@@ -50,7 +50,7 @@ class DraftStore {
     }
     const now = this.now();
     const draft = {
-      id: crypto.randomUUID(), chat_id, text, reply_to,
+      id: crypto.randomUUID(), chat_id, text, reply_to, kind, media, send_at,
       status: 'pending', idempotency_key,
       created_at: new Date(now).toISOString(),
       expires_at: now + this.ttlMs,

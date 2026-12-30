@@ -9,6 +9,7 @@ class SendQueue {
     this.chain = Promise.resolve();
     this.paused = false; this.pauseUntil = 0; this.stopped = false;
     this.done = new Map(); // idempotencyKey -> hasil
+    this.stats = { sent: 0, failed: 0, pending: 0 };
     this.lastSentAt = 0;
   }
   pause() { this.paused = true; }
@@ -47,9 +48,13 @@ class SendQueue {
         throw err;
       }
     };
+    this.stats.pending++;
     const p = this.chain.then(run, run);
     this.chain = p.catch(() => {});
-    return p;
+    return p.then(
+      (r) => { this.stats.pending--; if (!r.deduplicated) this.stats.sent++; return r; },
+      (e) => { this.stats.pending--; this.stats.failed++; throw e; },
+    );
   }
 }
 module.exports = { SendQueue };

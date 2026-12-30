@@ -19,7 +19,7 @@ class TgGatewayError(Exception):
 
 
 class TgGatewayClient:
-    def __init__(self, api_key, base_url="http://127.0.0.1:3100", timeout=15):
+    def __init__(self, api_key, base_url="http://127.0.0.1:3200", timeout=15):
         if not api_key:
             raise ValueError("api_key wajib")
         self.base_url = base_url.rstrip("/")
@@ -81,6 +81,78 @@ class TgGatewayClient:
 
     def reject_draft(self, draft_id):
         return self._request("POST", f"/drafts/{urllib.parse.quote(str(draft_id), safe='')}/reject")
+
+    def send_media(self, chat_id, media, idempotency_key=None):
+        """media: dict kind/caption/file_base64|file_path/file_name/mime/
+        latitude/longitude/question/options. Balasan draft = mode draft."""
+        body = {"chat_id": chat_id, **media}
+        if idempotency_key:
+            body["idempotency_key"] = idempotency_key
+        return self._request("POST", "/messages/media", body)
+
+    def edit_message(self, chat_id, message_id, text):
+        return self._request("POST", f"/messages/{int(message_id)}/edit",
+                             {"chat_id": chat_id, "text": text})
+
+    def delete_message(self, chat_id, message_id, revoke=True):
+        return self._request("POST", f"/messages/{int(message_id)}/delete",
+                             {"chat_id": chat_id, "revoke": revoke})
+
+    def forward_message(self, from_chat_id, to_chat_id, message_id, idempotency_key=None):
+        body = {"from_chat_id": from_chat_id, "to_chat_id": to_chat_id}
+        if idempotency_key:
+            body["idempotency_key"] = idempotency_key
+        return self._request("POST", f"/messages/{int(message_id)}/forward", body)
+
+    def react_message(self, chat_id, message_id, emoji):
+        return self._request("POST", f"/messages/{int(message_id)}/react",
+                             {"chat_id": chat_id, "emoji": emoji})
+
+    def chat_action(self, chat_id, action, message_id=None):
+        body = {"message_id": message_id} if message_id is not None else {}
+        return self._request(
+            "POST", f"/chats/{urllib.parse.quote(chat_id, safe='')}/{action}", body)
+
+    def pin_chat(self, chat_id, message_id=None):
+        return self.chat_action(chat_id, "pin", message_id)
+
+    def unpin_chat(self, chat_id, message_id=None):
+        return self.chat_action(chat_id, "unpin", message_id)
+
+    def archive_chat(self, chat_id):
+        return self.chat_action(chat_id, "archive")
+
+    def unarchive_chat(self, chat_id):
+        return self.chat_action(chat_id, "unarchive")
+
+    def mute_chat(self, chat_id):
+        return self.chat_action(chat_id, "mute")
+
+    def unmute_chat(self, chat_id):
+        return self.chat_action(chat_id, "unmute")
+
+    def search_messages(self, chat_id, query, limit=50):
+        q = urllib.parse.quote(str(query))
+        return self._request(
+            "GET", f"/chats/{urllib.parse.quote(chat_id, safe='')}/search?q={q}&limit={int(limit)}")
+
+    def schedule_message(self, chat_id, text, send_at, idempotency_key=None):
+        body = {"chat_id": chat_id, "text": text, "send_at": send_at}
+        if idempotency_key:
+            body["idempotency_key"] = idempotency_key
+        return self._request("POST", "/messages/schedule", body)
+
+    def list_scheduled(self, chat_id):
+        return self._request(
+            "GET", f"/messages/scheduled?chat_id={urllib.parse.quote(chat_id, safe='')}")
+
+    def delete_scheduled(self, chat_id, message_id):
+        return self._request(
+            "DELETE",
+            f"/messages/scheduled/{int(message_id)}?chat_id={urllib.parse.quote(chat_id, safe='')}")
+
+    def metrics(self):
+        return self._request("GET", "/metrics")
 
     def get_policy(self):
         return self._request("GET", "/policy")

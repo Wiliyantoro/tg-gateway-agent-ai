@@ -85,6 +85,7 @@ class WebhookDispatcher {
     this.lookup = lookup;
     this.chain = Promise.resolve();
     this.seen = new Set();
+    this.stats = { delivered: 0, failed: 0, pending: 0 };
     this.validation = this.url ? validateWebhookUrl(this.url, { allowPrivate: this.allowPrivate }) : null;
     this.status = {
       configured: Boolean(this.url),
@@ -118,7 +119,8 @@ class WebhookDispatcher {
     this.seen.add(id);
     if (this.seen.size > 1000) this.seen.delete(this.seen.values().next().value);
     const payload = { event_id: id, event, timestamp: new Date().toISOString(), data };
-    const run = () => this._deliver(payload);
+    this.stats.pending++;
+    const run = () => this._deliver(payload).finally(() => { this.stats.pending--; });
     const p = this.chain.then(run, run);
     this.chain = p.catch(() => {});
     return p;
@@ -126,6 +128,8 @@ class WebhookDispatcher {
 
   async _deliver(payload) {
     const done = (patch) => {
+      if (patch.delivered) this.stats.delivered++;
+      else if (patch.last_status === 'failed') this.stats.failed++;
       this.status = { ...this.status, last_event: payload.event, last_at: new Date().toISOString(), ...patch };
       return { event_id: payload.event_id, ...patch };
     };

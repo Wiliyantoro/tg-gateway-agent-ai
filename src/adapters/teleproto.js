@@ -20,6 +20,47 @@ function titleOf(entity, dialog) {
   if (!entity) return '';
   return entity.title || [entity.firstName, entity.lastName].filter(Boolean).join(' ') || entity.username || '';
 }
+// Metadata media dari Api.MessageMedia* (teleproto .d.ts):
+// MessageMediaPhoto{photo}, MessageMediaDocument{voice,video,document{mimeType,size,attributes}}.
+function mediaMetaOf(m) {
+  const media = m && m.media;
+  if (!media || !media.className) return null;
+  const caption = m.message != null ? String(m.message) : '';
+  if (media.className === 'MessageMediaPhoto') {
+    const sizes = (media.photo && media.photo.sizes) || [];
+    const size = sizes.reduce((mx, sz) => Math.max(mx, Number(sz.size) || 0), 0) || null;
+    return { kind: 'photo', mime: 'image/jpeg', size, file_name: null, caption };
+  }
+  if (media.className === 'MessageMediaDocument') {
+    const doc = media.document || {};
+    const attrs = doc.attributes || [];
+    const byClass = (name) => attrs.find(a => a.className === name);
+    const fileName = (byClass('DocumentAttributeFilename') || {}).fileName || null;
+    let kind = 'document';
+    if (media.voice || (byClass('DocumentAttributeAudio') || {}).voice) kind = 'voice';
+    else if (byClass('DocumentAttributeSticker')) kind = 'sticker';
+    else if (media.video || byClass('DocumentAttributeVideo')) kind = 'video';
+    return {
+      kind, mime: doc.mimeType || null,
+      size: doc.size != null ? Number(doc.size) : null,
+      file_name: fileName, caption,
+    };
+  }
+  if (media.className === 'MessageMediaGeo' && media.geo)
+    return { kind: 'location', mime: null, size: null, file_name: null, caption,
+      latitude: media.geo.lat, longitude: media.geo.long };
+  if (media.className === 'MessageMediaPoll' && media.poll)
+    return { kind: 'poll', mime: null, size: null, file_name: null, caption,
+      poll: { question: media.poll.question && media.poll.question.text || '' } };
+  return { kind: 'document', mime: null, size: null, file_name: null, caption };
+}
+function peerToChatId(peer) {
+  if (!peer) return null;
+  if (peer.className === 'PeerUser') return `user:${peer.userId}`;
+  if (peer.className === 'PeerChat') return `chat:${peer.chatId}`;
+  if (peer.className === 'PeerChannel') return `channel:${peer.channelId}`;
+  return null;
+}
 function normalizeMessage(m, chatId, ownerId) {
   const senderId = m.senderId != null ? String(m.senderId) : null;
   const text = m.message != null ? String(m.message) : (m.text != null ? String(m.text) : '');
@@ -27,6 +68,7 @@ function normalizeMessage(m, chatId, ownerId) {
     id: m.id, chat_id: chatId, sender_id: senderId, text,
     outgoing: Boolean(m.out), date: m.date || null,
     reply_to: (m.replyTo && m.replyTo.replyToMsgId) || null,
+    ...(mediaMetaOf(m) ? { media: mediaMetaOf(m) } : {}),
     ...(m.missed ? { missed: true } : {}),
     trust: trustMarker({ senderId, ownerId, chatId, text, outgoing: m.out }),
   };
@@ -42,11 +84,13 @@ function meOf(user) {
 }
 
 class TeleprotoAdapter {
-  constructor({ config, sessionStore, clientFactory, onMessage } = {}) {
+  constructor({ config, sessionStore, clientFactory, onMessage, onEvent } = {}) {
     this.config = config; // { telegram:{apiId,apiHash,configured}, loginQrTimeoutMs }
     this.sessionStore = sessionStore || null;
     this.clientFactory = clientFactory || null;
     this.onMessage = onMessage || null;
+    this.onEvent = onEvent || null;
+    this.rawMessages = new Map(); // chatId:messageId -> Api.Message (untuk downloadMedia)
     this.client = null;
     this.me = null;
     this.entityCache = new Map();
@@ -66,7 +110,7 @@ class TeleprotoAdapter {
       connectionRetries: 5,
       deviceModel: DEVICE_MODEL,
       systemVersion: `Node ${process.version}`,
-      appVersion: '0.3.0',
+      appVersion: '0.5.0',
       langCode: 'id',
     };
     if (this.clientFactory) return this.clientFactory({ sessionString: sessionString || '', apiId, apiHash, params });
@@ -75,21 +119,96 @@ class TeleprotoAdapter {
     return new TelegramClient(new StringSession(sessionString || ''), apiId, apiHash, params);
   }
 
+  _rememberRaw(chatId, message) {
+    if (chatId && message && message.id != null) {
+      this.rawMessages.set(`${chatId}:${message.id}`, message);
+      if (this.rawMessages.size > 1000)
+        this.rawMessages.delete(this.rawMessages.keys().next().value);
+    }
+  }
   _attachUpdates() {
-    if (!this.client || !this.onMessage || this._updatesAttached) return;
+    if (!this.client || this._updatesAttached) return;
+    if (!this.onMessage && !this.onEvent) return;
     this._updatesAttached = true;
-    const attach = (NewMessage) => {
-      this.client.addEventHandler((event) => {
-        try {
-          const chatId = event.chatId != null ? this._chatIdFromRaw(event.chatId, event.isChannel, event.isGroup) : null;
-          this.onMessage(normalizeMessage({ ...event.message, missed: event.missed || event.message.missed }, chatId, this.me && this.me.id));
-        } catch { /* handler tidak boleh menjatuhkan client */ }
-      }, new NewMessage({}));
+    const emitEvent = (type, data) => {
+      if (this.onEvent) { try { this.onEvent(type, data); } catch { /* abaikan */ } }
+    };
+    const attachAll = (events, Api) => {
+      const { NewMessage, EditedMessage, DeletedMessage, MessageRead, Raw } = events;
+      if (NewMessage && this.onMessage) {
+        this.client.addEventHandler((event) => {
+          try {
+            const chatId = event.chatId != null ? this._chatIdFromRaw(event.chatId, event.isChannel, event.isGroup) : null;
+            this._rememberRaw(chatId, event.message);
+            this.onMessage(normalizeMessage({ ...event.message, missed: event.missed || event.message.missed }, chatId, this.me && this.me.id));
+          } catch { /* handler tidak boleh menjatuhkan client */ }
+        }, new NewMessage({}));
+      }
+      if (EditedMessage) {
+        this.client.addEventHandler((event) => {
+          try {
+            const chatId = event.chatId != null ? this._chatIdFromRaw(event.chatId, event.isChannel, event.isGroup) : null;
+            this._rememberRaw(chatId, event.message);
+            emitEvent('message.edited', {
+              message: normalizeMessage(event.message, chatId, this.me && this.me.id),
+            });
+          } catch { /* abaikan */ }
+        }, new EditedMessage({}));
+      }
+      if (DeletedMessage) {
+        this.client.addEventHandler((event) => {
+          try {
+            // Chat asal hanya diketahui untuk channel/supergroup (batasan Telegram).
+            emitEvent('message.deleted', {
+              chat_id: peerToChatId(event.peer),
+              message_ids: event.deletedIds || [],
+            });
+          } catch { /* abaikan */ }
+        }, new DeletedMessage({}));
+      }
+      if (MessageRead) {
+        // Tanpa filter inbox: terima tanda dibaca dua arah.
+        this.client.addEventHandler((event) => {
+          try {
+            const upd = event.originalUpdate || {};
+            const chatId = peerToChatId(upd.peer) ||
+              (upd.channelId != null ? `channel:${upd.channelId}` : null);
+            emitEvent('chat.read', {
+              chat_id: chatId, max_id: event.maxId,
+              outbox: Boolean(event.outbox), inbox: Boolean(event.inbox),
+              contents: Boolean(event.contents), message_ids: event.messageIds || [],
+            });
+          } catch { /* abaikan */ }
+        }, new MessageRead({}));
+      }
+      if (Raw && Api && Api.UpdateMessageReactions) {
+        this.client.addEventHandler((update) => {
+          try {
+            const results = (update.reactions && update.reactions.results) || [];
+            emitEvent('message.reaction', {
+              chat_id: peerToChatId(update.peer),
+              message_id: update.msgId,
+              reactions: results.map(r => ({
+                emoji: r.reaction && r.reaction.emoticon || null,
+                count: r.count,
+                chosen: r.chosenOrder != null,
+              })),
+            });
+          } catch { /* abaikan */ }
+        }, new Raw({ types: [Api.UpdateMessageReactions] }));
+      }
     };
     if (this.clientFactory) {
-      if (this.client.NewMessage) attach(this.client.NewMessage);
+      // Fake client untuk test: kelas event + Api disediakan fake bila ada.
+      const c = this.client;
+      attachAll({
+        NewMessage: c.NewMessage, EditedMessage: c.EditedMessage,
+        DeletedMessage: c.DeletedMessage, MessageRead: c.MessageRead, Raw: c.Raw,
+      }, c.Api || null);
     } else {
-      import('teleproto/events').then(({ NewMessage }) => attach(NewMessage)).catch(() => {});
+      Promise.all([import('teleproto/events'), import('teleproto')])
+        .then(([events, { Api }]) => attachAll(events, Api))
+        .catch(() => {});
     }
   }
   _chatIdFromRaw(raw, isChannel, isGroup) {
@@ -328,6 +447,133 @@ class TeleprotoAdapter {
     });
     return normalizeMessage(m, chatId, this.me && this.me.id);
   }
+
+  async downloadMedia(msg) {
+    this._requireConnected();
+    const raw = this.rawMessages.get(`${msg.chat_id}:${msg.id}`);
+    if (!raw) { const e = new Error('pesan asli tidak tersimpan untuk unduh media'); e.code = 'media_not_found'; throw e; }
+    const out = await this.client.downloadMedia(raw, {});
+    return Buffer.isBuffer(out) ? out : Buffer.from(out || '');
+  }
+  async sendMedia(chatId, media) {
+    const entity = await this._entity(chatId);
+    let m;
+    if (media.kind === 'location') {
+      const { Api } = this.clientFactory && this.client.Api ? { Api: this.client.Api } : await import('teleproto');
+      m = await this.client.sendFile(entity, {
+        file: new Api.InputMediaGeoPoint({
+          geoPoint: new Api.InputGeoPoint({ lat: media.latitude, long: media.longitude }),
+        }),
+        caption: media.caption || undefined,
+      });
+    } else if (media.kind === 'poll') {
+      m = await this.client.sendPoll(entity, {
+        question: media.poll.question, answers: media.poll.options,
+      });
+    } else {
+      const file = media.buffer
+        ? Object.assign(Buffer.from(media.buffer), { name: media.file_name || 'media.bin' })
+        : media.file_path;
+      m = await this.client.sendFile(entity, {
+        file,
+        caption: media.caption || undefined,
+        forceDocument: media.kind === 'document',
+        voiceNote: media.kind === 'voice',
+      });
+    }
+    this._rememberRaw(chatId, m);
+    return normalizeMessage(m, chatId, this.me && this.me.id);
+  }
+  async editMessage(chatId, messageId, text) {
+    const entity = await this._entity(chatId);
+    const m = await this.client.editMessage(entity, { message: Number(messageId), text });
+    return normalizeMessage(m, chatId, this.me && this.me.id);
+  }
+  async deleteMessage(chatId, messageId, revoke = true) {
+    const entity = await this._entity(chatId);
+    await this.client.deleteMessages(entity, [Number(messageId)], { revoke: Boolean(revoke) });
+    return { ok: true, chat_id: chatId, message_id: Number(messageId), revoke: Boolean(revoke) };
+  }
+  async forwardMessage(fromChatId, toChatId, messageId) {
+    const entity = await this._entity(toChatId);
+    const fromPeer = await this._entity(fromChatId);
+    const msgs = await this.client.forwardMessages(entity, {
+      messages: [Number(messageId)], fromPeer,
+    });
+    const m = Array.isArray(msgs) ? msgs[0] : msgs;
+    return normalizeMessage(m, toChatId, this.me && this.me.id);
+  }
+  async reactMessage(chatId, messageId, emoji) {
+    const entity = await this._entity(chatId);
+    const { Api } = this.clientFactory && this.client.Api ? { Api: this.client.Api } : await import('teleproto');
+    await this.client.sendReaction(entity, Number(messageId),
+      emoji ? [new Api.ReactionEmoji({ emoticon: emoji })] : []);
+    return { ok: true, chat_id: chatId, message_id: Number(messageId), emoji: emoji || null };
+  }
+  async pinChat(chatId, messageId = null) {
+    const entity = await this._entity(chatId);
+    if (messageId != null) await this.client.pinMessage(entity, Number(messageId));
+    else {
+      const { Api } = this.clientFactory && this.client.Api ? { Api: this.client.Api } : await import('teleproto');
+      await this.client.invoke(new Api.messages.ToggleDialogPin({ pinned: true, peer: entity }));
+    }
+    return { ok: true, chat_id: chatId, pinned: true, ...(messageId != null ? { message_id: Number(messageId) } : {}) };
+  }
+  async unpinChat(chatId, messageId = null) {
+    const entity = await this._entity(chatId);
+    if (messageId != null) await this.client.unpinMessage(entity, Number(messageId));
+    else {
+      const { Api } = this.clientFactory && this.client.Api ? { Api: this.client.Api } : await import('teleproto');
+      await this.client.invoke(new Api.messages.ToggleDialogPin({ pinned: false, peer: entity }));
+    }
+    return { ok: true, chat_id: chatId, pinned: false, ...(messageId != null ? { message_id: Number(messageId) } : {}) };
+  }
+  async archiveChat(chatId) {
+    const entity = await this._entity(chatId);
+    await this.client.editPeerFolders(entity, 1);
+    return { ok: true, chat_id: chatId, archived: true };
+  }
+  async unarchiveChat(chatId) {
+    const entity = await this._entity(chatId);
+    await this.client.editPeerFolders(entity, 0);
+    return { ok: true, chat_id: chatId, archived: false };
+  }
+  async _mute(chatId, muteUntil) {
+    const entity = await this._entity(chatId);
+    const { Api } = this.clientFactory && this.client.Api ? { Api: this.client.Api } : await import('teleproto');
+    await this.client.invoke(new Api.account.UpdateNotifySettings({
+      peer: new Api.InputNotifyPeer({ peer: entity }),
+      settings: new Api.InputPeerNotifySettings({ muteUntil }),
+    }));
+    return { ok: true, chat_id: chatId, muted: muteUntil > 0 };
+  }
+  async muteChat(chatId) { return this._mute(chatId, Math.floor(Date.now() / 1000) + 365 * 24 * 3600); }
+  async unmuteChat(chatId) { return this._mute(chatId, 0); }
+  async searchMessages(chatId, query, limit = 50) {
+    const entity = await this._entity(chatId);
+    const msgs = await this.client.getMessages(entity, {
+      limit: Math.min(limit, 100), search: String(query || ''),
+    });
+    return [...msgs].map(m => normalizeMessage(m, chatId, this.me && this.me.id));
+  }
+  async scheduleMessage(chatId, text, sendAt) {
+    const entity = await this._entity(chatId);
+    const m = await this.client.sendMessage(entity, {
+      message: text, schedule: new Date(sendAt),
+    });
+    return { ...normalizeMessage(m, chatId, this.me && this.me.id),
+      send_at: new Date(sendAt).toISOString(), scheduled: true };
+  }
+  async listScheduled(chatId) {
+    const entity = await this._entity(chatId);
+    const msgs = await this.client.getMessages(entity, { scheduled: true, limit: 100 });
+    return [...msgs].map(m => ({ ...normalizeMessage(m, chatId, this.me && this.me.id), scheduled: true }));
+  }
+  async deleteScheduled(chatId, messageId) {
+    const entity = await this._entity(chatId);
+    await this.client.deleteScheduledMessages(entity, [Number(messageId)]);
+    return { ok: true, chat_id: chatId, message_id: Number(messageId) };
+  }
   async markRead(chatId) {
     const entity = await this._entity(chatId);
     await this.client.markAsRead(entity);
@@ -347,4 +593,4 @@ class TeleprotoAdapter {
     return { ok: true };
   }
 }
-module.exports = { TeleprotoAdapter, peerIdOf, normalizeMessage, meOf, DEVICE_MODEL };
+module.exports = { TeleprotoAdapter, peerIdOf, peerToChatId, mediaMetaOf, normalizeMessage, meOf, DEVICE_MODEL };

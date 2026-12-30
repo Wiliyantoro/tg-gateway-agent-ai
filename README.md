@@ -9,21 +9,26 @@ whatsapp-gateway-agent-ai. Desain lengkap: `docs/DESAIN.md`.
 > Judul aplikasi sengaja tidak memakai kata "Telegram" sesuai API Terms of
 > Service Telegram. Aplikasi ini memakai Telegram API.
 
-## Status: PR 4 (docs runbook/integrasi + client)
+## Status: PR 5 (lengkap: media, aksi, dashboard, backup) — versi 0.5.0
 
 Login QR teleproto + session terenkripsi (PR 2), webhook dispatcher
 HMAC + policy observe/draft/auto + draft approval + owner command
-(PR 3), kini ditambah helper agent-connect satu perintah, runbook
-pemasangan Armbian untuk agent, client integrasi PHP/Python/Node tanpa
-dependensi, dan contoh penerima webhook (PR 4).
+(PR 3), helper agent-connect + runbook + client PHP/Python/Node
+(PR 4), kini ditambah port default **3200** (3000 WA Gateway, 3100
+relay Kantor AI di Armbian pemilik), event webhook
+edited/deleted/reaction/read, CI, media masuk/keluar
+(foto/dokumen/voice/lokasi/polling), aksi edit/hapus/forward/reaksi/
+pin/arsip/bisu/cari/terjadwal, dashboard + metrik, backup-restore
+bermanifest checksum, skill agent, dan panduan pengguna (PR 5).
 **Login ke akun asli tetap belum teruji live** — semua test memakai
 fake client/mock tanpa jaringan dan tanpa kredensial asli. Uji live
 pertama dilakukan pemilik dengan api_id/api_hash sendiri.
 Store chat masih in-memory; sql.js ditunda.
 
-Panduan: `docs/AGENT-RUNBOOK.md` (agent memasang di Armbian),
-`docs/INTEGRASI-APP.md` (aplikasi memakai gateway + client
-`clients/php|python|node`), aturan resmi
+Panduan: `docs/PANDUAN-PENGGUNA.md` (pemilik), `docs/AGENT-RUNBOOK.md`
+(agent memasang di Armbian), `skills/telegram-gateway/SKILL.md`
+(skill agent), `docs/INTEGRASI-APP.md` (aplikasi memakai gateway +
+client `clients/php|python|node`), aturan resmi
 `docs/KEAMANAN-PROMPT-INJECTION.md` dan `docs/ATURAN-ANTI-SPAM.md`,
 contoh penerima webhook `examples/webhook-receiver.js`.
 
@@ -49,7 +54,7 @@ Sudah ada sejak PR 1:
 ```bash
 npm install
 TG_API_KEYS="key-acak-panjang-milikmu:read+send+admin" npm start
-# server di http://127.0.0.1:3100 (bind localhost saja)
+# server di http://127.0.0.1:3200 (bind localhost saja)
 ```
 
 Konfigurasi lewat env, lihat `.env.example`. Jangan commit `.env`.
@@ -208,3 +213,32 @@ Login live pertama tetap harus diverifikasi pemilik dengan akunnya sendiri.
 ## Lisensi
 
 MIT, lihat `LICENSE`.
+
+## PR 5: media, aksi, operasional
+
+- Event webhook: `message.received`, `message.edited`,
+  `message.deleted` (chat asal hanya diketahui untuk channel),
+  `message.reaction`, `chat.read`, `message.sent`, `draft.created`,
+  `policy.escalation`, `flood.wait`, `peer_flood.quarantine`,
+  `session.state`. Semua dengan trust marker.
+- Media masuk: metadata `media{kind,mime,size,file_name,caption}` di
+  pesan; unduh otomatis ke `data/media` mode 600 bila
+  `TG_MEDIA_DOWNLOAD=1` dan ukuran <= `TG_MEDIA_MAX_BYTES` (default
+  10 MB); webhook menyertakan `media.path` relatif, bukan isi file.
+- Kirim media: `POST /messages/media` `{chat_id, kind:
+  photo|document|voice|location|poll, caption, file_base64|file_path
+  (hanya di bawah data/media), file_name, mime, latitude, longitude,
+  question, options}`. Policy mode sama seperti teks; draft media
+  disimpan di `data/media/outgoing` dan terkirim saat approve.
+- Aksi: `POST /messages/:id/edit|delete` (admin),
+  `POST /messages/:id/forward|react` (send + policy),
+  `POST /chats/:id/pin|unpin|archive|unarchive|mute|unmute` (admin;
+  pin menerima `message_id` opsional untuk pin pesan),
+  `GET /chats/:id/search?q=`, pesan terjadwal Telegram
+  `POST /messages/schedule`, `GET /messages/scheduled?chat_id=`,
+  `DELETE /messages/scheduled/:id?chat_id=` (admin).
+- Operasional: `GET /metrics` (read), `GET /dashboard` (admin;
+  `?key=` hanya untuk localhost, jangan ekspos publik),
+  `npm run backup [-- --media]`, `npm run restore -- <folder>
+  [--force]`. Draft juga bisa dikelola dari Saved Messages:
+  `/agent drafts`, `/agent approve <id>`, `/agent reject <id>`.
