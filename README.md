@@ -222,7 +222,16 @@ Login live pertama tetap harus diverifikasi pemilik dengan akunnya sendiri.
 
 ## Lisensi
 
-MIT, lihat `LICENSE`.
+Copyright (C) 2026 Ketut Wiliyantoro
+
+Proyek ini dilisensikan di bawah GNU Affero General Public License
+versi 3 (AGPL-3.0). Teks lengkapnya ada di file [LICENSE](LICENSE).
+
+Artinya: bebas dipakai, diubah, disebarkan, dan dijual, termasuk untuk
+keperluan komersial, tetapi versi ubahan yang disebarkan atau
+dijalankan sebagai layanan jaringan wajib membuka kode sumbernya
+dengan lisensi yang sama. Salinan lama yang diperoleh di bawah lisensi
+MIT tetap berlaku MIT untuk salinan itu.
 
 ## PR 5: media, aksi, operasional
 
